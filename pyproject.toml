@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project]
+name = "insta-sync"
+version = "0.1.0"
+description = "Phase 0: Instagram insights (Meta Graph API) -> Google Sheets"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["live: real Meta/Google API calls (run with: pytest -m live)"]
+addopts = "-m 'not live'"

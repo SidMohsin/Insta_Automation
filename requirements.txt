@@ -1,0 +1,5 @@
+requests>=2.32
+google-auth>=2.30
+python-dotenv>=1.0
+pytest>=8.0
+tzdata>=2024.1
