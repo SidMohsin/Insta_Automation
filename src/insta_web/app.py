@@ -1,13 +1,14 @@
 """FastAPI application for the onboarding vertical slice."""
 import hmac
 import logging
+from datetime import date
 import math
 import secrets
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -22,6 +23,8 @@ from . import milestones as ms
 from . import models as m
 from . import services as svc
 from . import applier as ap
+from . import health as hl
+from . import reports as rp
 from . import planner as pl
 from . import sheet_inspect as si
 from . import sources as src_svc
@@ -291,15 +294,18 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                       members=members, all_users=users, can_manage=svc.can_manage_clients(user))
 
     @app.post("/clients", dependencies=[Depends(check_csrf)])
-    def create_client(request: Request, name: str = Form(...), user=Depends(current_user),
-                      db=Depends(get_db)):
+    def create_client(request: Request, name: str = Form(...), timezone: str = Form(m.DEFAULT_CLIENT_TZ),
+                      user=Depends(current_user), db=Depends(get_db)):
         if not svc.can_manage_clients(user):
             raise svc.AccessDenied("create client")
-        name = name.strip()
+        name, timezone = name.strip(), (timezone or m.DEFAULT_CLIENT_TZ).strip()
         if not name:
             flash(request, "error", "Client name is required.")
             return RedirectResponse("/clients", status_code=303)
-        client = m.Client(name=name)
+        if not rp.valid_timezone(timezone):
+            flash(request, "error", f"'{timezone}' is not a valid timezone (use a name like Asia/Kolkata).")
+            return RedirectResponse("/clients", status_code=303)
+        client = m.Client(name=name, timezone=timezone)
         db.add(client)
         try:
             db.flush()
@@ -764,6 +770,81 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             raise svc.AccessDenied("apply run")
         source = _require_source(db, user, run.source_id)
         return render(request, "apply.html", user=user, run=run, source=source, entries=ap.ledger(db, run.id))
+
+
+    @app.post("/clients/{client_id}/timezone", dependencies=[Depends(check_csrf)])
+    def client_timezone(request: Request, client_id: int, timezone: str = Form(...),
+                        user=Depends(current_user), db=Depends(get_db)):
+        client = svc.require_client(db, user, client_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("client timezone")
+        timezone = timezone.strip()
+        if not rp.valid_timezone(timezone):
+            flash(request, "error", f"'{timezone}' is not a valid timezone (use a name like Asia/Kolkata).")
+            return RedirectResponse("/clients", status_code=303)
+        old, client.timezone = client.timezone, timezone
+        db.commit()
+        audit.record(db, "client.timezone", actor=user, entity_type="client", entity_id=client.id,
+                     client_id=client.id, details={"from": old, "to": timezone})
+        flash(request, "ok", f"Timezone for '{client.name}' set to {timezone}.")
+        return RedirectResponse("/clients", status_code=303)
+
+    # ------------------------------------------------------------ Phase 9: reports + health (read-only)
+    def _filters(request: Request) -> rp.Filters:
+        q = request.query_params
+
+        def num(k):
+            try:
+                return int(q.get(k)) if q.get(k) else None
+            except ValueError:
+                return None
+
+        def day(k):
+            try:
+                return date.fromisoformat(q.get(k)) if q.get(k) else None
+            except ValueError:
+                return None
+        return rp.Filters(client_id=num("client_id"), brand_id=num("brand_id"), account_id=num("account_id"),
+                          assignee_id=num("assignee_id"), content_type=(q.get("content_type") or None),
+                          date_from=day("date_from"), date_to=day("date_to"))
+
+    def _filter_options(db, user):
+        clients = svc.visible_clients(db, user)
+        accounts = svc.visible_accounts(db, user)
+        assignees = sorted({a.assigned_user for a in accounts if a.assigned_user}, key=lambda u: u.email)
+        types = sorted({t for (t,) in db.execute(select(m.Media.media_product_type).where(
+            m.Media.account_id.in_([a.id for a in accounts] or [-1])).distinct()) if t})
+        return {"clients": clients, "brands": [b for c in clients for b in c.brands], "accounts": accounts,
+                "assignees": assignees, "types": types}
+
+    @app.get("/reports", response_class=HTMLResponse)
+    def reports_page(request: Request, view: str = "posts", user=Depends(current_user), db=Depends(get_db)):
+        f = _filters(request)
+        rows = rp.post_rows(db, user, f)
+        view = view if view in ("posts", "week", "month") else "posts"
+        summary = rp.summaries(rows, view) if view in ("week", "month") else []
+        return render(request, "reports.html", user=user, view=view, f=f, rows=rows, summary=summary,
+                      metrics=rp.METRICS, labels=rp.LABELS, note=rp.ENGAGEMENT_NOTE,
+                      query=request.url.query, **_filter_options(db, user))
+
+    def _csv(text: str, name: str) -> Response:
+        return Response(content=text, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/reports/posts.csv")
+    def reports_posts_csv(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        return _csv(rp.posts_csv(rp.post_rows(db, user, _filters(request))), "instagram-posts.csv")
+
+    @app.get("/reports/summary.csv")
+    def reports_summary_csv(request: Request, period: str = "month", user=Depends(current_user), db=Depends(get_db)):
+        if period not in ("week", "month"):
+            period = "month"
+        rows = rp.summaries(rp.post_rows(db, user, _filters(request)), period)
+        return _csv(rp.summary_csv(rows), f"instagram-{period}ly-summary.csv")
+
+    @app.get("/health", response_class=HTMLResponse)
+    def health_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        return render(request, "health.html", user=user, alerts=hl.alerts(db, user), is_admin=svc.is_admin(user))
 
     # ------------------------------------------------------------ audit log
     @app.get("/audit", response_class=HTMLResponse)

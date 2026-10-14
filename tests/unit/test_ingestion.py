@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import sqlalchemy as sa
 from alembic import command
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
@@ -356,7 +357,9 @@ def test_migration_0002_on_existing_database_preserves_rows(tmp_path):
     with sf() as db:  # raw inserts against the 0001 schema
         db.execute(m.User.__table__.insert().values(id=1, email="a@x.com", name="a", role="ADMIN",
                                                     is_active=True, created_at=datetime.now(timezone.utc)))
-        db.execute(m.Client.__table__.insert().values(id=1, name="C", created_at=datetime.now(timezone.utc)))
+        # 0001-era columns only (later migrations add columns, e.g. clients.timezone in 0008)
+        db.execute(sa.table("clients", sa.column("id"), sa.column("name"), sa.column("created_at"))
+                   .insert().values(id=1, name="C", created_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")))
         db.execute(m.Brand.__table__.insert().values(id=1, client_id=1, name="B"))
         db.execute(m.MetaConnection.__table__.insert().values(
             id=1, owner_user_id=1, fb_user_id="f", fb_user_name="F", token_ciphertext=cipher.encrypt(TOKEN),

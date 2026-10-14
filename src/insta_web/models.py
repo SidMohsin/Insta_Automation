@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base, utcnow
 
 ROLES = ("ADMIN", "STUDIO_MANAGER", "CREATOR")
+DEFAULT_CLIENT_TZ = "Asia/Kolkata"
 
 # Connection / account statuses
 ACTIVE = "active"
@@ -31,6 +32,9 @@ class Client(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # IANA timezone used to assign posts to weekly/monthly reporting periods (migration 0008).
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default=DEFAULT_CLIENT_TZ,
+                                          server_default=DEFAULT_CLIENT_TZ)
     brands: Mapped[list["Brand"]] = relationship(back_populates="client", order_by="Brand.name")
 
 

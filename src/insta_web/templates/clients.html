@@ -2,11 +2,12 @@
 <div class="card"><h1>Clients</h1>
 {% if can_manage %}
 <form method="post" action="/clients"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<input name="name" required placeholder="New client name"> <button class="btn">Add client</button></form>
+<input name="name" required placeholder="New client name"> <input name="timezone" value="Asia/Kolkata" aria-label="Timezone" title="IANA timezone, e.g. Asia/Kolkata"> <button class="btn">Add client</button></form>
 {% else %}<p class="muted small">Only admins and studio managers can create clients and brands.</p>{% endif %}
 </div>
 {% for c in clients %}
 <div class="card"><h2>{{ c.name }}</h2>
+<p class="small muted">Reporting timezone: <strong>{{ c.timezone }}</strong>{% if can_manage %} <form class="inline" method="post" action="/clients/{{ c.id }}/timezone"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="timezone" value="{{ c.timezone }}" aria-label="Timezone"> <button class="btn link small">Change</button></form>{% endif %}</p>
 <p class="small muted">Brands: {% for b in c.brands %}{{ b.name }}{% if not loop.last %}, {% endif %}{% else %}none yet{% endfor %}</p>
 {% if can_manage %}
 <form method="post" action="/clients/{{ c.id }}/brands"><input type="hidden" name="csrf_token" value="{{ csrf }}">

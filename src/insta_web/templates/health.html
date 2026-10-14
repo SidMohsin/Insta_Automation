@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Health</h1>
+<p class="small muted">Problems detected from stored data: reconnections, token expiry,
+{% if is_admin %}worker cycles, {% endif %}failed runs (24 h), sheets with changed headers, and apply problems (7 days).
+{% if not is_admin %}Only your clients are shown.{% endif %}</p>
+{% if alerts %}
+<table><tr><th>Severity</th><th>Issue</th><th></th></tr>
+{% for a in alerts %}<tr class="small">
+<td><span class="pill {{ 'error' if a.severity == 'error' else 'run-partial' }}">{{ a.severity }}</span></td>
+<td>{{ a.message }}</td>
+<td>{% if a.link %}<a href="{{ a.link }}">open</a>{% endif %}</td>
+</tr>{% endfor %}</table>
+{% else %}<p><span class="pill run-success">all clear</span> No problems detected.</p>{% endif %}
+</div>
+{% endblock %}

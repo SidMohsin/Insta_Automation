@@ -242,6 +242,23 @@ On a preview: tick "I reviewed all N proposed cells" -> **Apply**. The apply:
   writes are retried (a value that already landed is recognised as `already_present`).
 Migration `0007_apply_ledger` (additive).
 
+## 13. Reports, summaries and health (Phase 9, read-only)
+- **Reports** page: one row per post with client, brand, account, assignee, content type, publish
+  date (client timezone), the genuine 7-day values (on time / late / none + reason) and the latest
+  lifetime values labelled "as of <time>". Filters: client, brand, account, team member, content
+  type, publish-date range. **CSV** downloads (posts, weekly, monthly) use the same filters and
+  permissions; cells starting with `= + - @` are prefixed with `'` (formula-injection safe).
+- **Weekly/Monthly** summaries per client/brand/account: posts published, 7-day totals and
+  averages from **on-time** 7-day values only, explicit counts of late-only and missing 7-day
+  values, and lifetime totals as of the latest capture shown separately (never as gains).
+  Weeks start on Monday; periods use the post's publish date in the **client's timezone**.
+- Engagement = Instagram `total_interactions` (provisional, labelled in the UI).
+- **Clients** have a reporting timezone (IANA name, default `Asia/Kolkata`; editable on the
+  Clients page by ADMIN/STUDIO_MANAGER). Migration `0008_client_timezone` (additive).
+- **Health** page: accounts needing reconnection, tokens expired/expiring (14 days), no
+  completed worker cycle for 2 h (ADMIN only), failed ingestion runs (24 h), sheets with changed
+  headers or read errors, and apply runs with failures/conflicts (7 days).
+
 ## Tests
 ```powershell
 python -m pytest            # unit tests (mocked), includes the original CLI tests
