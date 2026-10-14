@@ -215,11 +215,13 @@ def select_accounts(db: Session, user: m.User, connection_id: int,
             raise SelectionError(f"@{d.ig_username} is already connected under a client you cannot access.")
         if acc is None:
             acc = m.InstagramAccount(ig_user_id=d.ig_user_id, connection_id=conn.id,
-                                     client_id=sel.client_id, brand_id=sel.brand_id)
+                                     client_id=sel.client_id, brand_id=sel.brand_id, enabled=True)
             db.add(acc)
         acc.ig_username, acc.page_id, acc.connection_id = d.ig_username, d.page_id, conn.id
         acc.client_id, acc.brand_id, acc.assigned_user_id = sel.client_id, sel.brand_id, sel.assigned_user_id
-        acc.status, acc.last_error, acc.enabled = m.ACTIVE, None, True
+        # Existing accounts keep their enabled/disabled setting: re-selecting after a
+        # reconnect must not silently re-enable an account someone disabled.
+        acc.status, acc.last_error = m.ACTIVE, None
         created.append(acc)
     db.commit()
     return created

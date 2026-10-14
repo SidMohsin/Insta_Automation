@@ -12,12 +12,21 @@
 {% if connections %}
 <div class="card"><h2>Your Meta connections</h2>
 <table><tr><th>Facebook user</th><th>Status</th><th>Token expires</th><th></th></tr>
-{% for c in connections %}<tr>
+{% for c in connections %}{% set ex = expiry[c.id] %}<tr>
 <td>{{ c.fb_user_name or c.fb_user_id }}</td>
 <td><span class="pill {{ c.status }}">{{ c.status.replace('_', ' ') }}</span>{% if c.last_error %}<div class="small err">{{ c.last_error }}</div>{% endif %}</td>
-<td class="small">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}</td>
+<td class="small">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}
+{% if ex.state == 'expired' %}<div class="err">Expired. Reconnect to resume syncing.</div>
+{% elif ex.state == 'expiring' %}<div class="err">Expires in {{ ex.days }} day(s). Reconnect before then; Meta tokens cannot be renewed automatically.</div>{% endif %}</td>
 <td><a href="/connections/{{ c.id }}">Accounts</a> &middot; <a href="/connect/meta">Reconnect</a></td>
 </tr>{% endfor %}
 </table></div>
+{% endif %}
+{% if cycle %}
+<div class="card"><h2>Worker</h2>
+<p class="small">Last cycle {{ cycle.started_at.strftime('%Y-%m-%d %H:%M UTC') }}: <span class="pill run-{{ 'success' if cycle.status == 'completed' else 'partial' }}">{{ cycle.status }}</span>
+&middot; {{ cycle.accounts_processed }} processed, {{ cycle.accounts_skipped }} skipped, {{ cycle.accounts_failed }} failed.
+<a href="/audit">Details</a></p>
+</div>
 {% endif %}
 {% endblock %}

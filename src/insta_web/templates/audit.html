@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Audit log</h1>
+<p class="small muted">{% if user.role == 'ADMIN' %}All events.{% else %}Events for the clients you can access.{% endif %} Newest first; values that could contain secrets are never stored.</p>
+{% if entries %}
+<div style="overflow-x:auto"><table>
+<tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Entity</th><th>Outcome</th><th>Details</th></tr>
+{% for e in entries %}<tr class="small">
+<td>{{ e.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+<td>{{ e.actor.email if e.actor else e.actor_label }}</td>
+<td>{{ e.action }}</td>
+<td>{% if e.entity_type %}{{ e.entity_type }} #{{ e.entity_id if e.entity_id is not none else '' }}{% endif %}</td>
+<td><span class="pill {{ 'run-success' if e.outcome == 'ok' else 'run-partial' }}">{{ e.outcome }}</span></td>
+<td class="muted">{% for k, v in e.details.items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+</tr>{% endfor %}
+</table></div>
+{% else %}<p class="muted">No events yet.</p>{% endif %}
+</div>
+{% if cycles %}
+<div class="card"><h2>Worker cycles</h2>
+<table><tr><th>Started (UTC)</th><th>Status</th><th>Processed / skipped / failed</th><th>Per account</th></tr>
+{% for c in cycles %}<tr class="small">
+<td>{{ c.started_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ c.status }}</td>
+<td>{{ c.accounts_processed }} / {{ c.accounts_skipped }} / {{ c.accounts_failed }}</td>
+<td class="muted">{% for o in c.outcomes %}@{{ o.username or o.account_id }}: {{ o.outcome }}{% if o.detail %} ({{ o.detail }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% if c.error_summary %} {{ c.error_summary }}{% endif %}</td>
+</tr>{% endfor %}</table></div>
+{% endif %}
+{% endblock %}

@@ -243,6 +243,12 @@ Blank = missing; `0` = genuine zero. Full snapshot history stays in the DB.
   stored with actual age, shown separately, never labelled as a plain 7-day value. Posts first
   seen after 192 h get only "lifetime as of date". Lifetime totals fetched today are never
   presented as historical 7-day metrics.
+- **Daily snapshot selection (decided, implemented in `milestones.daily_values`):** last `ok`
+  snapshot per local calendar day (IANA timezone, DST-aware); day change = difference between
+  consecutive available days; days without an `ok` snapshot have no value.
+- **7-day retry policy (implemented):** targeted captures only within 168-216 h and at most 6
+  failed attempts per post (account-wide errors excluded); later recovery via the daily run is
+  recorded as `late` with its real age. Failed daily runs are retried after 3 h.
 - Weekly/monthly summaries generated from stored data.
 - Scheduler: the web deployment runs the worker; for local operation Windows Task Scheduler
   ("run as soon as possible after a missed start") is acceptable, but a powered-off PC causes late

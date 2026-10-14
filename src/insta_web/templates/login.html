@@ -1,9 +1,14 @@
 {% extends "base.html" %}{% block content %}
 <div class="card"><h1>Sign in</h1>
-<p>Production sign-in (Google Workspace) is not implemented yet.</p>
-{% if settings.dev_login_enabled %}
-<p><a class="btn" href="/dev/login">Use development login</a></p>
+{% if settings.google_configured %}
+<p><a class="btn" href="/auth/google/start">Sign in with Google</a></p>
+<p class="small muted">Only {{ settings.google_workspace_domain }} accounts can sign in.</p>
 {% else %}
+<p>Google sign-in is not configured on this server.</p>
+{% endif %}
+{% if settings.dev_login_enabled %}
+<p><a class="btn secondary" href="/dev/login">Use development login</a></p>
+{% elif not settings.google_configured %}
 <p class="muted">Development login is disabled. It can only be enabled on a local machine with <code>APP_ENV=development</code> and <code>DEV_LOGIN_ENABLED=1</code>.</p>
 {% endif %}
 </div>

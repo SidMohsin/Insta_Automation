@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_URL = f"sqlite:///{(PROJECT_ROOT / 'data' / 'app.db').as_posix()}"
 DEFAULT_REDIRECT_URI = "http://localhost:8000/auth/meta/callback"
+DEFAULT_GOOGLE_REDIRECT_URI = "http://localhost:8000/auth/google/callback"
 
 # Facebook Login permissions proven live with insights in this project.
 REQUIRED_META_PERMISSIONS = (
@@ -41,6 +42,19 @@ class Settings:
     meta_redirect_uri: str = DEFAULT_REDIRECT_URI
     graph_version: str = "v23.0"
     ingest_max_media: int = 1000  # safety limit per ingestion run; reaching it marks the run partial
+    google_client_id: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    google_workspace_domain: str = ""
+    google_redirect_uri: str = DEFAULT_GOOGLE_REDIRECT_URI
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret and self.google_workspace_domain)
+
+    def missing_google_settings(self) -> list[str]:
+        return [n for n, v in (("GOOGLE_OIDC_CLIENT_ID", self.google_client_id),
+                               ("GOOGLE_OIDC_CLIENT_SECRET", self.google_client_secret),
+                               ("GOOGLE_WORKSPACE_DOMAIN", self.google_workspace_domain)) if not v]
 
     @property
     def is_development(self) -> bool:
@@ -90,7 +104,31 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
         problems.append("INGEST_MAX_MEDIA must be a positive integer.")
         ingest_max_media = 1000
 
+    google = {
+        "google_client_id": os.environ.get("GOOGLE_OIDC_CLIENT_ID", "").strip(),
+        "google_client_secret": os.environ.get("GOOGLE_OIDC_CLIENT_SECRET", "").strip(),
+        "google_workspace_domain": os.environ.get("GOOGLE_WORKSPACE_DOMAIN", "").strip().lower(),
+        "google_redirect_uri": os.environ.get("GOOGLE_REDIRECT_URI", "").strip() or DEFAULT_GOOGLE_REDIRECT_URI,
+    }
+    if google["google_workspace_domain"] and ("@" in google["google_workspace_domain"]
+                                              or "." not in google["google_workspace_domain"]):
+        problems.append("GOOGLE_WORKSPACE_DOMAIN must be a domain like example.com (no @).")
+    missing_google = [n for n, k in (("GOOGLE_OIDC_CLIENT_ID", "google_client_id"),
+                                     ("GOOGLE_OIDC_CLIENT_SECRET", "google_client_secret"),
+                                     ("GOOGLE_WORKSPACE_DOMAIN", "google_workspace_domain")) if not google[k]]
+    if app_env != "development" and missing_google:
+        # Fail closed: production has no other way to sign in.
+        problems.append("Google sign-in is required outside development; missing: " + ", ".join(missing_google) + ".")
+    explicit_redirect = os.environ.get("GOOGLE_REDIRECT_URI", "").strip()
+    if app_env != "development":
+        # No silent localhost fallback outside development, and never plain http there.
+        if not explicit_redirect:
+            problems.append("GOOGLE_REDIRECT_URI must be set explicitly outside development.")
+        elif not explicit_redirect.lower().startswith("https://"):
+            problems.append("GOOGLE_REDIRECT_URI must use https:// outside development.")
+
     settings = Settings(
+        **google,
         app_env=app_env,
         dev_login_enabled=dev_login,
         database_url=os.environ.get("DATABASE_URL", "").strip() or DEFAULT_DB_URL,

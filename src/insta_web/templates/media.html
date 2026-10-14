@@ -16,7 +16,7 @@
 <div class="card"><h2>Media</h2>
 {% if views %}
 <div style="overflow-x:auto"><table>
-<tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th></tr>
+<tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th><th>7-day value</th></tr>
 {% for v in views %}{% set x = v.media %}
 <tr>
 <td class="small">{{ x.published_at.strftime('%Y-%m-%d %H:%M') if x.published_at else "unknown" }}
@@ -28,6 +28,10 @@
 {% for name, s in v.metrics.items() %}<span>{{ name }}: {% if s.status == 'ok' %}<strong>{{ s.value | metric }}</strong>{% else %}<span class="muted" title="{{ s.detail or '' }}">{{ s.status }}</span>{% endif %}</span>{% endfor %}
 </div>{% else %}<span class="muted">No observations yet</span>{% endif %}</td>
 <td class="small muted">{{ v.captured_at.strftime('%Y-%m-%d %H:%M') if v.captured_at else "" }}</td>
+<td class="small">{% set mv = milestones.get(x.id) %}{% if mv %}
+<div>{% if mv.is_late %}<span class="pill run-partial">late</span> {% endif %}at {{ '%.1f' % mv.age_hours }} h</div>
+<div class="metrics">{% for name, (st, val) in mv.values.items() %}<span>{{ name }}: {% if st == 'ok' %}<strong>{{ val | metric }}</strong>{% else %}<span class="muted">{{ st }}</span>{% endif %}</span>{% endfor %}</div>
+{% else %}<span class="muted">{% if x.id in too_late %}not available (first seen after {{ ms_hours[1] }} h){% elif not x.published_at %}unknown publish time{% else %}pending{% endif %}</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </table></div>

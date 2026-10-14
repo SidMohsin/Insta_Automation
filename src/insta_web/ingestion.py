@@ -14,9 +14,10 @@ success / partial / failed with counts that match what was stored.
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from insta_sync.errors import MetaApiError
@@ -99,13 +100,19 @@ class Listing:
     error: MetaApiError | None = None
 
 
-def list_media(graph, ig_user_id: str, max_media: int) -> Listing:
+LIST_PROGRESS_EVERY = 25  # call progress() roughly once per listed page
+
+
+def list_media(graph, ig_user_id: str, max_media: int, progress=None) -> Listing:
     """Follow cursors via MetaClient.iter_media. Asks for one item beyond max_media to
-    tell 'no more media' apart from 'stopped at the safety limit'."""
+    tell 'no more media' apart from 'stopped at the safety limit'. `progress` (optional)
+    is called periodically and may raise RunCancelled to stop safely."""
     items, seen, raw = [], set(), 0
     try:
         for it in graph.iter_media(ig_user_id, max_media + 1):
             raw += 1
+            if progress and raw % LIST_PROGRESS_EVERY == 0:
+                progress()
             mid = str(it.get("id") or "")
             if not mid or mid in seen:
                 continue
@@ -206,25 +213,80 @@ def collect_media_metrics(db: Session, run: m.SyncRun, media: m.Media, item: dic
 
 
 # ---------------------------------------------------------------- orchestration
+TRIGGER_SCHEDULED_DAILY = "scheduled_daily"
+TRIGGER_SCHEDULED_MILESTONE = "scheduled_milestone"
+RUN_STALE_AFTER = timedelta(hours=6)  # a "running" run older than this was interrupted
+
+
+class AccountBusy(Exception):
+    """Another ingestion run for this account is still running."""
+
+
+class RunCancelled(Exception):
+    """Raised by a progress callback (e.g. the worker lost its lease). The run stops at
+    the next safe point; data committed so far is kept and the run is closed."""
+
+
 def _fail_reauth(account: m.InstagramAccount, message: str):
     account.status = account.connection.status = m.NEEDS_REAUTH
     account.last_error = account.connection.last_error = message
 
 
-def run_media_ingestion(db: Session, cipher: TokenCipher, account: m.InstagramAccount,
-                        user: m.User | None, graph_factory, *, max_media: int = DEFAULT_MAX_MEDIA,
-                        trigger: str = TRIGGER_MANUAL, now=None) -> m.SyncRun:
-    now = now or utcnow()
+def recover_interrupted_runs(db: Session, now: datetime, account_id: int | None = None) -> int:
+    """Close runs left in 'running' by a killed process. Their stored data is kept."""
+    q = select(m.SyncRun).where(m.SyncRun.status == m.RUN_RUNNING,
+                                m.SyncRun.started_at < now - RUN_STALE_AFTER)
+    if account_id is not None:
+        q = q.where(m.SyncRun.account_id == account_id)
+    n = 0
+    for run in db.scalars(q):
+        run.status = m.RUN_FAILED if run.media_processed == 0 else m.RUN_PARTIAL
+        run.error_summary = "Interrupted: the process stopped before the run finished; stored data is kept."
+        run.finished_at = now
+        db.add(m.RunError(run_id=run.id, stage="account", kind="interrupted",
+                          message="Run had no finish record; marked interrupted by recovery."))
+        n += 1
+    if n:
+        db.commit()
+    return n
+
+
+def account_busy(db: Session, account_id: int, now: datetime) -> bool:
+    return db.scalar(select(func.count()).select_from(m.SyncRun).where(
+        m.SyncRun.account_id == account_id, m.SyncRun.status == m.RUN_RUNNING,
+        m.SyncRun.started_at >= now - RUN_STALE_AFTER)) > 0
+
+
+def _start_run(db, account, user, trigger, max_media, now) -> m.SyncRun:
+    recover_interrupted_runs(db, now, account.id)
+    if account_busy(db, account.id, now):
+        raise AccountBusy(f"An ingestion run for @{account.ig_username} is already running.")
     run = m.SyncRun(account_id=account.id, initiated_by_user_id=user.id if user else None,
                     trigger=trigger, status=m.RUN_RUNNING, started_at=now, max_media=max_media,
                     pagination_complete=False, limit_reached=False, media_discovered=0, media_created=0,
                     media_updated=0, media_processed=0, media_failed=0, snapshots_ok=0,
                     snapshots_missing=0, snapshots_unsupported=0, snapshots_error=0)
     db.add(run)
-    db.commit()
-    run_id = run.id
     try:
-        _ingest(db, cipher, account, run, graph_factory, max_media, now)
+        db.commit()  # uq_sync_runs_one_running_per_account makes this the atomic busy check
+    except IntegrityError:
+        db.rollback()
+        raise AccountBusy(f"An ingestion run for @{account.ig_username} is already running.") from None
+    return run
+
+
+def _guarded(db, run_id, body) -> m.SyncRun:
+    try:
+        body()
+    except RunCancelled as e:
+        db.rollback()  # only the in-flight media item is discarded; earlier commits stay
+        run = db.get(m.SyncRun, run_id)
+        db.add(m.RunError(run_id=run_id, stage="account", kind="cancelled", message=str(e)[:300]))
+        run.status = m.RUN_FAILED if run.media_processed == 0 else m.RUN_PARTIAL
+        run.error_summary = f"Stopped safely: {e}. Data stored before it is kept."
+        run.finished_at = utcnow()
+        db.commit()
+        raise
     except Exception as e:  # noqa: BLE001 - never leave a run stuck in "running"
         db.rollback()
         log.exception("Ingestion run %s crashed (%s)", run_id, type(e).__name__)
@@ -238,25 +300,68 @@ def run_media_ingestion(db: Session, cipher: TokenCipher, account: m.InstagramAc
     return db.get(m.SyncRun, run_id)
 
 
+def run_media_ingestion(db: Session, cipher: TokenCipher, account: m.InstagramAccount,
+                        user: m.User | None, graph_factory, *, max_media: int = DEFAULT_MAX_MEDIA,
+                        trigger: str = TRIGGER_MANUAL, now=None, progress=None) -> m.SyncRun:
+    """Full ingestion: list all media (paginated), upsert, insights for each.
+    `now` (tests/simulations) fixes the clock for the whole run. Raises AccountBusy
+    if another run for the account is still running. `progress` is called during
+    listing and after every media item; it may raise RunCancelled (re-raised after
+    the run is closed)."""
+    clock = (lambda: now) if now is not None else utcnow
+    run = _start_run(db, account, user, trigger, max_media, clock())
+    return _guarded(db, run.id,
+                    lambda: _ingest(db, cipher, account, run, graph_factory, max_media, clock, progress))
+
+
+def run_milestone_capture(db: Session, cipher: TokenCipher, account: m.InstagramAccount,
+                          graph_factory, media_rows: list[m.Media], *, user: m.User | None = None,
+                          trigger: str = TRIGGER_SCHEDULED_MILESTONE, now=None,
+                          progress=None) -> m.SyncRun:
+    """Targeted run: insights only for the given (already indexed) media, e.g. posts
+    whose 7-day window is open. Same snapshot/milestone rules as a full run."""
+    clock = (lambda: now) if now is not None else utcnow
+    run = _start_run(db, account, user, trigger, len(media_rows), clock())
+    run.media_discovered = len(media_rows)
+    db.commit()
+
+    def body():
+        graph = _graph_or_finish(db, cipher, account, run, graph_factory)
+        if graph is None:
+            return
+        pairs = [(x, {"id": x.ig_media_id, "media_type": x.media_type,
+                      "media_product_type": x.media_product_type}) for x in media_rows]
+        _collect_and_finish(db, account, run, graph, pairs, clock, [], progress)
+    return _guarded(db, run.id, body)
+
+
 def _finish(db: Session, run: m.SyncRun, status: str, summary: str | None):
     run.status, run.error_summary, run.finished_at = status, summary, utcnow()
     db.commit()
 
 
-def _ingest(db, cipher, account, run, graph_factory, max_media, now):
+def _graph_or_finish(db, cipher, account, run, graph_factory):
     if account.connection.status == m.NEEDS_REAUTH:
         db.add(m.RunError(run_id=run.id, stage="account", kind="invalid_token",
                           message="Authorization expired or was revoked."))
-        return _finish(db, run, m.RUN_FAILED, "Authorization expired or was revoked. Reconnect Instagram.")
+        _finish(db, run, m.RUN_FAILED, "Authorization expired or was revoked. Reconnect Instagram.")
+        return None
     try:
         token = cipher.decrypt(account.connection.token_ciphertext)
     except CryptoError as e:
         db.add(m.RunError(run_id=run.id, stage="account", kind="credential", message=str(e)))
-        return _finish(db, run, m.RUN_FAILED, f"Stored credential unreadable ({e}). Reconnect Instagram.")
-    graph = graph_factory(token)
+        _finish(db, run, m.RUN_FAILED, f"Stored credential unreadable ({e}). Reconnect Instagram.")
+        return None
+    return graph_factory(token)
+
+
+def _ingest(db, cipher, account, run, graph_factory, max_media, clock, progress=None):
+    graph = _graph_or_finish(db, cipher, account, run, graph_factory)
+    if graph is None:
+        return
 
     # 1. List media (paginated) and update the media index.
-    listing = list_media(graph, account.ig_user_id, max_media)
+    listing = list_media(graph, account.ig_user_id, max_media, progress)
     run.pagination_complete, run.limit_reached = listing.complete, listing.limit_reached
     problems = []
     if listing.error is not None:
@@ -272,18 +377,25 @@ def _ingest(db, cipher, account, run, graph_factory, max_media, now):
     if listing.limit_reached:
         problems.append(f"Stopped at the safety limit of {max_media} media; older media were not scanned.")
 
-    rows, created, updated = upsert_media(db, account, listing.items, now)
+    rows, created, updated = upsert_media(db, account, listing.items, clock())
     if listing.complete:
         mark_unlisted_unavailable(db, account, set(rows))
     run.media_discovered, run.media_created, run.media_updated = len(listing.items), created, updated
     db.commit()
 
-    # 2. Insights per media, each committed on its own.
+    pairs = [(rows[str(item["id"])], item) for item in listing.items]
+    _collect_and_finish(db, account, run, graph, pairs, clock, problems, progress)
+
+
+def _collect_and_finish(db, account, run, graph, pairs, clock, problems, progress=None):
+    """Insights per media, each media committed on its own (snapshots + milestone)."""
+    from .milestones import record_if_due  # local import: milestones imports models only
+
     aborted = None
-    for item in listing.items:
-        media = rows[str(item["id"])]
+    for media, item in pairs:
+        captured_at = clock()
         try:
-            counts = collect_media_metrics(db, run, media, item, graph, utcnow())
+            counts = collect_media_metrics(db, run, media, item, graph, captured_at)
         except MetaApiError as e:
             db.rollback()
             msg = redact(str(e))
@@ -294,6 +406,8 @@ def _ingest(db, cipher, account, run, graph_factory, max_media, now):
             aborted = e.kind
             db.commit()
             break
+        db.flush()
+        record_if_due(db, run, media, captured_at)
         run.media_processed += 1
         run.media_failed += counts.get("failed", 0)
         run.snapshots_ok += counts[m.SNAP_OK]
@@ -301,15 +415,16 @@ def _ingest(db, cipher, account, run, graph_factory, max_media, now):
         run.snapshots_unsupported += counts[m.SNAP_UNSUPPORTED]
         run.snapshots_error += counts[m.SNAP_ERROR]
         db.commit()
+        if progress:
+            progress()  # may raise RunCancelled; this media item is already committed
 
-    # 3. Final status.
     if aborted:
-        left = len(listing.items) - run.media_processed
+        left = len(pairs) - run.media_processed
         problems.append(f"Stopped early ({aborted}); {left} media item(s) not processed.")
     if run.media_failed:
         problems.append(f"Insights failed for {run.media_failed} media item(s).")
     succeeded = run.media_processed - run.media_failed
-    if listing.items and succeeded == 0:
+    if pairs and succeeded == 0:
         status = m.RUN_FAILED
     elif problems:
         status = m.RUN_PARTIAL

@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary,
-                        String, Text, UniqueConstraint)
+                        String, Text, UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base, utcnow
@@ -146,6 +146,11 @@ SNAP_ERROR = "error"              # the insights request for this media failed
 class SyncRun(Base):
     """One ingestion run for one Instagram account."""
     __tablename__ = "sync_runs"
+    # At most one run per account may be 'running' (DB-enforced; migration 0004). Makes
+    # starting a run atomic even when a worker and a manual request race.
+    __table_args__ = (Index("uq_sync_runs_one_running_per_account", "account_id", unique=True,
+                            sqlite_where=text("status = 'running'"),
+                            postgresql_where=text("status = 'running'")),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("instagram_accounts.id", ondelete="CASCADE"),
                                             nullable=False, index=True)
@@ -227,3 +232,109 @@ class RunError(Base):
     code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+# ---------------------------------------------------------------- milestones, worker, audit (migration 0003)
+MILESTONE_7D = "7d"
+
+
+class Milestone(Base):
+    """A post's 7-day value for one metric, linked to the real source observation.
+    At most one per (media, milestone, metric). The value lives in the linked snapshot,
+    so a missing/unsupported source metric can never become a fabricated number."""
+    __tablename__ = "milestones"
+    __table_args__ = (UniqueConstraint("media_id", "milestone", "metric", name="uq_milestone_media_metric"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), nullable=False, index=True)
+    milestone: Mapped[str] = mapped_column(String(16), nullable=False)
+    metric: Mapped[str] = mapped_column(String(64), nullable=False)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("metric_snapshots.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[int] = mapped_column(ForeignKey("sync_runs.id", ondelete="CASCADE"), nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    age_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    is_late: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    snapshot: Mapped[MetricSnapshot] = relationship()
+
+
+class WorkerLock(Base):
+    """Single-row lease preventing overlapping worker cycles (atomic conditional UPDATE)."""
+    __tablename__ = "worker_lock"
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    holder: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    acquired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorkerCycle(Base):
+    """One worker pass over all accounts, with a per-account outcome list."""
+    __tablename__ = "worker_cycles"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    holder: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # running | completed | failed | interrupted
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accounts_considered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accounts_processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accounts_skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accounts_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outcomes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AuditLog(Base):
+    """Security/workflow events. Metadata is redacted; never tokens, secrets or codes."""
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actor_label: Mapped[str] = mapped_column(String(64), nullable=False, default="user")  # user | worker | meta
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")
+    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+    actor: Mapped[User | None] = relationship()
+
+
+class MetaDeletionRequest(Base):
+    """Meta data-deletion callback record. Stores a hash of the app-scoped user id only."""
+    __tablename__ = "meta_deletion_requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    confirmation_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    fb_user_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    connections_affected: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+# ---------------------------------------------------------------- identities, callback receipts (migration 0004)
+class UserIdentity(Base):
+    """External login identity bound to a user by the provider's stable subject id
+    (Google OIDC `sub`). Email is informational only after linking."""
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("provider", "subject", name="uq_identity_provider_subject"),
+                      UniqueConstraint("provider", "user_id", name="uq_identity_provider_user"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    email_at_link: Mapped[str] = mapped_column(String(320), nullable=False)
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MetaCallbackReceipt(Base):
+    """One processed Meta callback, keyed by a hash of the exact signed_request. A replay
+    of the same request returns the stored result without reprocessing."""
+    __tablename__ = "meta_callback_receipts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)  # deauthorize | data_deletion
+    request_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    fb_user_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    issued_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confirmation_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

@@ -3,9 +3,10 @@
 <td>{{ a.client.name }}<div class="muted small">{{ a.brand.name }}</div></td>
 <td>{{ a.assigned_user.email if a.assigned_user else "Unassigned" }}</td>
 <td>
+{% if not a.enabled %}<span class="pill disabled">disabled</span><div class="small muted">Not ingested by the worker.</div>{% endif %}
 <span class="pill {{ a.status }}">{{ a.status.replace('_', ' ') }}</span>
 {% if a.last_error %}<div class="small err">{{ a.last_error }}</div>{% endif %}
-{% if a.status in ('needs_reauth', 'missing_permissions') %}<div><a class="small" href="/connect/meta">Reconnect Instagram</a></div>{% endif %}
+{% if a.status in ('needs_reauth', 'missing_permissions') %}<div><a class="btn secondary small" href="/connect/meta">Reconnect Instagram</a></div>{% endif %}
 </td>
 <td class="small">
 {% if r and r.ok %}
@@ -23,9 +24,16 @@
 <div style="margin-top:6px">{% include "_run_summary.html" %}</div>
 </td>
 <td>
+{% if a.enabled %}
 <form method="post" action="/accounts/{{ a.id }}/test" hx-post="/accounts/{{ a.id }}/test" hx-target="#acc-{{ a.id }}" hx-swap="outerHTML">
 <input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">Test fetch</button>
 </form>
+{% endif %}
 <div style="margin-top:6px"><a class="small" href="/accounts/{{ a.id }}/media">Media &amp; ingestion</a></div>
+{% if can_toggle %}
+<form method="post" action="/accounts/{{ a.id }}/{{ 'disable' if a.enabled else 'enable' }}" style="margin-top:6px">
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small">{{ 'Disable' if a.enabled else 'Enable' }}</button>
+</form>
+{% endif %}
 </td>
 </tr>

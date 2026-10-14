@@ -25,6 +25,89 @@ def migrate(database_url: str) -> None:
     command.upgrade(alembic_config(database_url), "head")
 
 
+def run_worker(settings, *, once: bool, interval_minutes: int) -> int:
+    """Run worker cycles. --once: a single cycle (exit code 0 even if accounts failed;
+    per-account outcomes are recorded in the database). Otherwise loop until Ctrl+C."""
+    import logging
+    import time
+
+    from .db import make_engine, make_session_factory
+    from .meta_connector import GraphClient
+    from .security import install_log_redaction
+    from .worker import run_cycle
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    install_log_redaction()
+    sf = make_session_factory(make_engine(settings.database_url))
+    factory = lambda token: GraphClient(token, settings.graph_version)  # noqa: E731
+    while True:
+        cycle = run_cycle(sf, settings, factory)
+        if cycle is None:
+            print("Another worker is running; this cycle was skipped.")
+        else:
+            print(f"Cycle {cycle.id} {cycle.status}: {cycle.accounts_processed} processed, "
+                  f"{cycle.accounts_skipped} skipped, {cycle.accounts_failed} failed.")
+            for o in cycle.outcomes:
+                print(f"  account {o.get('account_id')} @{o.get('username', '')}: {o.get('outcome')}"
+                      + (f" ({o['detail']})" if o.get("detail") else ""))
+        if once:
+            return 0 if cycle is None or cycle.status == "completed" else 1
+        try:
+            time.sleep(max(1, interval_minutes) * 60)
+        except KeyboardInterrupt:
+            return 0
+
+
+def set_role(settings, email: str | None, role: str | None) -> int:
+    """Bootstrap/maintenance: set a user's role (e.g. the first ADMIN under Google sign-in)."""
+    from sqlalchemy import select
+
+    from . import audit
+    from . import models as m
+    from .db import make_engine, make_session_factory
+    if not email or not role:
+        print("Usage: python -m insta_web set-role --email user@domain --role ADMIN", file=sys.stderr)
+        return 2
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        user = db.scalar(select(m.User).where(m.User.email == email.strip().lower()))
+        if user is None:
+            print(f"No user {email}. They must sign in once first.", file=sys.stderr)
+            return 1
+        old, user.role = user.role, role
+        db.commit()
+        audit.record(db, "user.set_role", actor_label="cli", entity_type="user", entity_id=user.id,
+                     details={"from": old, "to": role})
+    print(f"{email}: {old} -> {role}")
+    return 0
+
+
+def unlink_identity(settings, email: str | None) -> int:
+    """Admin resolution for a reassigned/conflicting Google account: remove the user's
+    Google identity link. Role and memberships are unchanged; the next Google sign-in
+    with this email links whichever verified identity signs in first, so run this only
+    after deciding who should own the account (deactivate or rename the user otherwise)."""
+    from sqlalchemy import select
+
+    from . import audit
+    from . import models as m
+    from .db import make_engine, make_session_factory
+    if not email:
+        print("Usage: python -m insta_web unlink-identity --email user@domain", file=sys.stderr)
+        return 2
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        user = db.scalar(select(m.User).where(m.User.email == email.strip().lower()))
+        ident = user and db.scalar(select(m.UserIdentity).where(m.UserIdentity.user_id == user.id))
+        if not ident:
+            print(f"No linked identity for {email}.", file=sys.stderr)
+            return 1
+        db.delete(ident)
+        db.commit()
+        audit.record(db, "user.unlink_identity", actor_label="cli", entity_type="user", entity_id=user.id,
+                     details={"provider": ident.provider})
+    print(f"{email}: Google identity unlinked (role and memberships unchanged).")
+    return 0
+
+
 def check_config(env_file=None) -> int:
     """Report every configuration problem at once. Prints names/status only, never values."""
     settings, problems = diagnose_settings(env_file)
@@ -32,6 +115,7 @@ def check_config(env_file=None) -> int:
     print(f"DATABASE_URL: {'custom' if os.environ.get('DATABASE_URL') else 'default (data/app.db)'}")
     print(f"Login flow: {'Facebook Login for Business (config_id)' if settings.meta_login_config_id else 'classic Facebook Login (scope fallback)'}")
     print(f"Redirect URI: {settings.meta_redirect_uri}")
+    print(f"Google sign-in: {'configured for ' + settings.google_workspace_domain if settings.google_configured else 'not configured (missing ' + ', '.join(settings.missing_google_settings()) + ')'}")
     if not problems:
         print("OK: no configuration problems found.")
         return 0
@@ -43,8 +127,12 @@ def check_config(env_file=None) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="insta_web")
-    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config"])
+    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity"])
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--once", action="store_true", help="worker: run one cycle and exit (for Task Scheduler)")
+    p.add_argument("--interval-minutes", type=int, default=60, help="worker: minutes between cycles")
+    p.add_argument("--email", help="set-role: user email")
+    p.add_argument("--role", choices=["ADMIN", "STUDIO_MANAGER", "CREATOR"], help="set-role: new role")
     args = p.parse_args(argv)
 
     if args.command == "gen-key":
@@ -64,6 +152,12 @@ def main(argv=None) -> int:
         migrate(settings.database_url)
         print("Database is at the latest migration.")
         return 0
+    if args.command == "worker":
+        return run_worker(settings, once=args.once, interval_minutes=args.interval_minutes)
+    if args.command == "set-role":
+        return set_role(settings, args.email, args.role)
+    if args.command == "unlink-identity":
+        return unlink_identity(settings, args.email)
 
     import uvicorn
     from .app import create_app

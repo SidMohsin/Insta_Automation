@@ -33,6 +33,7 @@ form.inline{display:inline}
 .pill.active{background:var(--okbg);color:var(--ok)}
 .pill.needs_reauth,.pill.missing_permissions,.pill.permission_error,.pill.run-partial,.pill.run-running{background:var(--warnbg);color:var(--warn)}
 .pill.run-success{background:var(--okbg);color:var(--ok)}
+.pill.disabled{background:var(--line);color:var(--muted)}
 .flash{padding:10px 14px;border-radius:8px;margin-bottom:16px}
 .flash.ok{background:var(--okbg);color:var(--ok)}
 .flash.error{background:var(--errbg);color:var(--err)}
@@ -52,6 +53,7 @@ form.inline{display:inline}
 <a href="/">Accounts</a>
 <a href="/clients">Clients</a>
 <a href="/connect/meta">Connect Instagram</a>
+<a href="/audit">Audit</a>
 <span class="muted small">{{ user.email }} &middot; {{ user.role }}</span>
 <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link">Sign out</button></form>
 {% endif %}

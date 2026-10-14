@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -15,10 +15,15 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from insta_sync.errors import MetaApiError
 
+from . import audit, google_oidc
 from . import ingestion as ing
+from . import meta_callbacks
+from . import milestones as ms
 from . import models as m
 from . import services as svc
-from .db import make_engine, make_session_factory
+from . import worker as wk
+from .google_oidc import GoogleOAuth
+from .db import as_utc, make_engine, make_session_factory, utcnow
 from .meta_connector import GraphClient, MetaOAuth, build_login_url
 from .security import CryptoError, TokenCipher, install_log_redaction, redact
 from .settings import REQUIRED_META_PERMISSIONS, Settings, load_settings
@@ -43,6 +48,20 @@ def format_metric(value) -> str:
 
 
 TEMPLATES.env.filters["metric"] = format_metric
+
+EXPIRY_WARN_DAYS = 14
+
+
+def token_expiry_state(expires_at, now=None) -> dict:
+    """Facebook long-lived user tokens (~60 days) cannot be refreshed server-side; the
+    documented path is the login flow again, i.e. Reconnect. So we warn ahead of expiry."""
+    if expires_at is None:
+        return {"state": "unknown", "days": None}
+    now = now or utcnow()
+    days = (as_utc(expires_at) - now).total_seconds() / 86400
+    if days <= 0:
+        return {"state": "expired", "days": 0}
+    return {"state": "expiring" if days <= EXPIRY_WARN_DAYS else "ok", "days": int(days)}
 LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
@@ -71,7 +90,7 @@ class CsrfError(Exception):
 
 
 def create_app(settings: Settings | None = None, *, session_factory=None,
-               graph_factory=None, oauth=None) -> FastAPI:
+               graph_factory=None, oauth=None, google_oauth=None) -> FastAPI:
     settings = settings or load_settings()
     install_log_redaction()
     if session_factory is None:
@@ -95,6 +114,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     app.state.graph_factory = graph_factory or (
         lambda token: GraphClient(token, settings.graph_version))
     app.state.oauth = oauth or MetaOAuth(settings)
+    app.state.google_oauth = google_oauth or GoogleOAuth(settings)
 
     # ------------------------------------------------------------ dependencies
     def get_db():
@@ -185,10 +205,51 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             request.session.clear()
             request.session["user_id"] = user.id
             log.warning("DEV LOGIN used for %s (development only)", email)
+            audit.record(db, "auth.dev_login", actor=user, entity_type="user", entity_id=user.id)
             return RedirectResponse("/", status_code=303)
 
+    @app.get("/auth/google/start")
+    def google_start(request: Request):
+        if not settings.google_configured:
+            return render(request, "error.html", status_code=503, title="Google sign-in not configured",
+                          message="Missing: " + ", ".join(settings.missing_google_settings()))
+        return RedirectResponse(google_oidc.begin(request.session, settings), status_code=303)
+
+    @app.get("/auth/google/callback", response_class=HTMLResponse)
+    def google_callback(request: Request, state: str | None = None, code: str | None = None,
+                        error: str | None = None, db=Depends(get_db)):
+        def fail(reason):
+            log.warning("Google sign-in rejected: %s", reason)
+            audit.record(db, "auth.google_login", actor_label="anonymous", outcome="failed",
+                         details={"reason": reason})
+            return render(request, "error.html", status_code=401, title="Sign-in failed",
+                          message=f"Google sign-in could not be completed ({reason}). Start again from Sign in.")
+        if not settings.google_configured:
+            return fail("not_configured")
+        try:
+            nonce, verifier = google_oidc.take_flow(request.session, state)
+            if error or not code:
+                return fail(f"google_error:{error or 'no_code'}")
+            claims = app.state.google_oauth.verify(app.state.google_oauth.exchange_code(code, verifier))
+            email, subject = google_oidc.validate_claims(claims, client_id=settings.google_client_id,
+                                                         domain=settings.google_workspace_domain, nonce=nonce)
+            # Identified by `sub`; email only links a verified identity once (see resolve_user).
+            user, how = google_oidc.resolve_user(db, email, subject, str(claims.get("name") or ""))
+        except google_oidc.OidcError as e:
+            db.rollback()
+            return fail(e.reason)
+        request.session.clear()  # new session on login (no fixation)
+        request.session["user_id"] = user.id
+        audit.record(db, "auth.google_login", actor=user, entity_type="user", entity_id=user.id,
+                     details={"identity": how})
+        return RedirectResponse("/", status_code=303)
+
     @app.post("/logout", dependencies=[Depends(check_csrf)])
-    def logout(request: Request):
+    def logout(request: Request, db=Depends(get_db)):
+        uid = request.session.get("user_id")
+        user = db.get(m.User, uid) if uid else None
+        if user:
+            audit.record(db, "auth.logout", actor=user, entity_type="user", entity_id=user.id)
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
@@ -199,7 +260,11 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         rows = [(a, svc.latest_result(db, a.id), ing.latest_run(db, a.id)) for a in accounts]
         connections = list(db.scalars(select(m.MetaConnection).where(
             m.MetaConnection.owner_user_id == user.id).order_by(m.MetaConnection.id)))
-        return render(request, "dashboard.html", user=user, rows=rows, connections=connections)
+        expiry = {c.id: token_expiry_state(c.token_expires_at) for c in connections}
+        cycle = wk.latest_cycles(db, 1)
+        return render(request, "dashboard.html", user=user, rows=rows, connections=connections,
+                      expiry=expiry, cycle=cycle[0] if cycle and svc.is_admin(user) else None,
+                      can_toggle=svc.can_manage_clients(user))
 
     # ------------------------------------------------------------ clients & brands
     @app.get("/clients", response_class=HTMLResponse)
@@ -227,6 +292,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             if not svc.is_admin(user):
                 db.add(m.ClientMembership(user_id=user.id, client_id=client.id))
             db.commit()
+            audit.record(db, "client.create", actor=user, entity_type="client", entity_id=client.id,
+                         client_id=client.id, details={"name": name})
             flash(request, "ok", f"Client '{name}' created.")
         except IntegrityError:
             db.rollback()
@@ -241,9 +308,12 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             raise svc.AccessDenied("create brand")
         name = name.strip()
         if name:
-            db.add(m.Brand(client_id=client_id, name=name))
+            brand = m.Brand(client_id=client_id, name=name)
+            db.add(brand)
             try:
                 db.commit()
+                audit.record(db, "brand.create", actor=user, entity_type="brand", entity_id=brand.id,
+                             client_id=client_id, details={"name": name})
                 flash(request, "ok", f"Brand '{name}' added.")
             except IntegrityError:
                 db.rollback()
@@ -263,6 +333,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         if not exists:
             db.add(m.ClientMembership(user_id=user_id, client_id=client_id))
             db.commit()
+            audit.record(db, "membership.add", actor=user, entity_type="user", entity_id=user_id,
+                         client_id=client_id)
         flash(request, "ok", "Member added.")
         return RedirectResponse("/clients", status_code=303)
 
@@ -310,8 +382,14 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         except MetaApiError as e:
             db.rollback()
             log.warning("Meta connection failed: %s", e.kind)
+            audit.record(db, "meta.connect", actor=user, outcome="failed",
+                         details={"kind": e.kind, "error_code": e.code})
             return render(request, "error.html", status_code=502, user=user,
                           title="Instagram connection failed", message=redact(str(e)))
+        audit.record(db, "meta.connect", actor=user, entity_type="meta_connection",
+                     entity_id=outcome.connection.id,
+                     outcome="ok" if not outcome.missing else "missing_permissions",
+                     details={"discovered": len(outcome.discovered), "missing_permissions": outcome.missing})
         return RedirectResponse(f"/connections/{outcome.connection.id}", status_code=303)
 
     @app.get("/connections/{connection_id}", response_class=HTMLResponse)
@@ -354,6 +432,12 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             db.rollback()
             flash(request, "error", str(e))
             return RedirectResponse(f"/connections/{connection_id}", status_code=303)
+        for a in accs:
+            audit.record(db, "account.select", actor=user, entity_type="instagram_account", entity_id=a.id,
+                         client_id=a.client_id, details={"username": a.ig_username, "brand_id": a.brand_id,
+                                                         "assigned_user_id": a.assigned_user_id,
+                                                         "enabled": a.enabled}, commit=False)
+        db.commit()
         flash(request, "ok", f"Connected {len(accs)} account(s). Run a test fetch to verify access.")
         return RedirectResponse("/", status_code=303)
 
@@ -362,6 +446,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     def test_account(request: Request, account_id: int, user=Depends(current_user),
                      db=Depends(get_db)):
         acc = svc.require_account(db, user, account_id)
+        can_toggle = svc.can_manage_clients(user)
+        if not acc.enabled:
+            flash(request, "error", f"@{acc.ig_username} is disabled; enable it before fetching.")
+            if request.headers.get("hx-request"):
+                return render(request, "_account_row.html", user=user, a=acc, r=svc.latest_result(db, acc.id),
+                              run=ing.latest_run(db, acc.id), can_toggle=can_toggle)
+            return RedirectResponse("/", status_code=303)
         try:
             c = cipher()
         except CryptoError as e:
@@ -370,21 +461,54 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             result = svc.run_test_fetch(db, c, acc, app.state.graph_factory)
         if request.headers.get("hx-request"):
             return render(request, "_account_row.html", user=user, a=acc, r=result,
-                          run=ing.latest_run(db, acc.id))
+                          run=ing.latest_run(db, acc.id), can_toggle=can_toggle)
         return RedirectResponse("/", status_code=303)
+
+    # ------------------------------------------------------------ account controls
+    def _toggle(request, account_id, user, db, enabled: bool):
+        acc = svc.require_account(db, user, account_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("account control")
+        if acc.enabled != enabled:
+            acc.enabled = enabled
+            db.commit()
+            audit.record(db, "account.enable" if enabled else "account.disable", actor=user,
+                         entity_type="instagram_account", entity_id=acc.id, client_id=acc.client_id,
+                         details={"username": acc.ig_username})
+        flash(request, "ok", f"@{acc.ig_username} {'enabled' if enabled else 'disabled'}.")
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/accounts/{account_id}/disable", dependencies=[Depends(check_csrf)])
+    def disable_account(request: Request, account_id: int, user=Depends(current_user), db=Depends(get_db)):
+        return _toggle(request, account_id, user, db, False)
+
+    @app.post("/accounts/{account_id}/enable", dependencies=[Depends(check_csrf)])
+    def enable_account(request: Request, account_id: int, user=Depends(current_user), db=Depends(get_db)):
+        return _toggle(request, account_id, user, db, True)
 
     # ------------------------------------------------------------ media ingestion
     @app.post("/accounts/{account_id}/ingest", dependencies=[Depends(check_csrf)])
     def ingest_account(request: Request, account_id: int, user=Depends(current_user),
                        db=Depends(get_db)):
         acc = svc.require_account(db, user, account_id)
+        if not acc.enabled:
+            flash(request, "error", f"@{acc.ig_username} is disabled; enable it before running ingestion.")
+            return RedirectResponse(f"/accounts/{account_id}/media", status_code=303)
         try:
             c = cipher()
         except CryptoError as e:
             flash(request, "error", f"Cannot run ingestion: {e}")
             return RedirectResponse(f"/accounts/{account_id}/media", status_code=303)
-        run = ing.run_media_ingestion(db, c, acc, user, app.state.graph_factory,
-                                      max_media=settings.ingest_max_media)
+        try:
+            run = ing.run_media_ingestion(db, c, acc, user, app.state.graph_factory,
+                                          max_media=settings.ingest_max_media)
+        except ing.AccountBusy as e:
+            flash(request, "error", str(e))
+            return RedirectResponse(f"/accounts/{account_id}/media", status_code=303)
+        audit.record(db, "ingestion.manual", actor=user, entity_type="sync_run", entity_id=run.id,
+                     client_id=acc.client_id, outcome={m.RUN_SUCCESS: "ok"}.get(run.status, run.status),
+                     details={"account_id": acc.id, "status": run.status,
+                              "media_processed": run.media_processed, "snapshots_ok": run.snapshots_ok})
         kind = "ok" if run.status == m.RUN_SUCCESS else "error"
         flash(request, kind, f"Ingestion {run.status}: {run.media_discovered} media listed "
                              f"({run.media_created} new), {run.media_processed} processed, "
@@ -399,7 +523,61 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         views, totals = ing.media_overview(db, acc.id)
         runs = ing.recent_runs(db, acc.id)
         errors = ing.run_errors(db, runs[0].id) if runs else []
+        milestones = {v.media.id: ms.milestone_for(db, v.media.id) for v in views}
+        too_late = {v.media.id for v in views if v.media.published_at and v.media.first_seen_at
+                    and ms.age_hours(v.media.published_at, v.media.first_seen_at) >= ms.LATE_HOURS}
         return render(request, "media.html", user=user, a=acc, views=views, totals=totals,
-                      runs=runs, errors=errors, max_media=settings.ingest_max_media)
+                      runs=runs, errors=errors, max_media=settings.ingest_max_media,
+                      milestones=milestones, too_late=too_late, ms_hours=(ms.MILESTONE_HOURS, ms.LATE_HOURS))
+
+    # ------------------------------------------------------------ audit log
+    @app.get("/audit", response_class=HTMLResponse)
+    def audit_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        entries = audit.visible_entries(db, user, svc.accessible_client_ids(db, user))
+        return render(request, "audit.html", user=user, entries=entries,
+                      cycles=wk.latest_cycles(db) if svc.is_admin(user) else [])
+
+    # ------------------------------------------------------------ Meta platform callbacks
+    # Called server-to-server by Meta; authenticated by the HMAC signed_request, not by
+    # session or CSRF. Production requires a public HTTPS URL configured in the Meta app.
+    @app.post("/meta/deauthorize")
+    async def meta_deauthorize(request: Request, db=Depends(get_db)):
+        # Format UNRESOLVED (see meta_callbacks docstring): issued_at checked only if present.
+        form = await request.form()
+        sr = form.get("signed_request")
+        try:
+            payload = meta_callbacks.parse_signed_request(sr, settings.meta_app_secret)
+        except meta_callbacks.SignedRequestError as e:
+            audit.record(db, "meta.deauthorize", actor_label="meta", outcome="rejected", details={"reason": str(e)})
+            return JSONResponse({"error": "invalid signed_request"}, status_code=400)
+        affected, replay = meta_callbacks.handle_deauthorize(db, sr, payload)
+        audit.record(db, "meta.deauthorize", actor_label="meta", entity_type="meta_connection",
+                     outcome="replay" if replay else "ok", details={"connections_affected": affected})
+        return JSONResponse({"ok": True})
+
+    @app.post("/meta/data-deletion")
+    async def meta_data_deletion(request: Request, db=Depends(get_db)):
+        form = await request.form()
+        sr = form.get("signed_request")
+        try:
+            payload = meta_callbacks.parse_signed_request(sr, settings.meta_app_secret, require_issued_at=True)
+        except meta_callbacks.SignedRequestError as e:
+            audit.record(db, "meta.data_deletion", actor_label="meta", outcome="rejected", details={"reason": str(e)})
+            return JSONResponse({"error": "invalid signed_request"}, status_code=400)
+        req, affected, replay = meta_callbacks.handle_data_deletion(db, sr, payload)
+        audit.record(db, "meta.data_deletion", actor_label="meta", entity_type="meta_deletion_request",
+                     entity_id=req.id, outcome="replay" if replay else "ok",
+                     details={"connections_affected": affected})
+        base = urlunsplit(urlsplit(settings.meta_redirect_uri)._replace(path="", query="", fragment=""))
+        return JSONResponse({"url": f"{base}/meta/data-deletion/status/{req.confirmation_code}",
+                             "confirmation_code": req.confirmation_code})
+
+    @app.get("/meta/data-deletion/status/{code}", response_class=HTMLResponse)
+    def meta_deletion_status(request: Request, code: str, db=Depends(get_db)):
+        req = db.scalar(select(m.MetaDeletionRequest).where(m.MetaDeletionRequest.confirmation_code == code))
+        msg = (f"Request {code}: {req.status}. Stored Facebook login data for this user has been deleted."
+               if req else "Unknown confirmation code.")
+        return render(request, "error.html", status_code=200 if req else 404,
+                      title="Data deletion status", message=msg)
 
     return app

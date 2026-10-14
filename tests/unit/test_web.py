@@ -487,7 +487,9 @@ def test_check_config_reports_all_problems_without_values(monkeypatch, tmp_path,
     out = capsys.readouterr().out
     for expected in ("DEV_LOGIN_ENABLED=1 is only allowed", "SESSION_SECRET is required",
                      "META_APP_ID is not set", "TOKEN_ENCRYPTION_KEY is not valid base64",
-                     "4 configuration problem(s)"):
+                     "Google sign-in is required outside development; missing: GOOGLE_OIDC_CLIENT_ID",
+                     "GOOGLE_REDIRECT_URI must be set explicitly outside development",
+                     "6 configuration problem(s)"):
         assert expected in out
     assert "META_APP_SECRET is not set" not in out  # it is set
     assert "SUPER-SECRET-VALUE" not in out and "bad-key-value" not in out
