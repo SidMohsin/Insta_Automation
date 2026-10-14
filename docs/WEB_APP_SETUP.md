@@ -82,8 +82,9 @@ python -c "from insta_web.__main__ import alembic_config; from insta_web.setting
 Back up `data/app.db` before migrating or rolling back.
 
 ## 7. Background worker (scheduled ingestion + 7-day values)
-The worker is **runnable**, not installed as a scheduled task. Nothing runs automatically
-until you start it or register it with Windows Task Scheduler yourself.
+Scheduled on this PC as the Task Scheduler task **`InstaReportingWorker`** (registered and
+verified 2026-10-14: manual and automatic runs, result 0). It runs one cycle per hour while you
+are logged on. Manual commands:
 
 ```powershell
 python -m insta_web worker --once                  # one cycle, then exit
@@ -96,15 +97,39 @@ on the Audit page):
 - no scheduled full run in the last 23 h -> full ingestion (`scheduled_daily`);
 - otherwise posts whose 7-day window is open -> targeted capture (`scheduled_milestone`).
 
-Run it **hourly** so captures land inside the 168-192 h window. Register the hourly task (run once
-in PowerShell; adjust paths if needed; the PC must be on and the database reachable):
+Hourly runs keep captures inside the 168-192 h window. Registered configuration (to re-create it, first check that
+`Get-ScheduledTask InstaReportingWorker` returns nothing, to avoid a duplicate):
 ```powershell
-$py = "D:\Insta_Automation\.venv\Scripts\python.exe"
-$action = New-ScheduledTaskAction -Execute $py -Argument "-m insta_web worker --once" -WorkingDirectory "D:\Insta_Automation"
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
-$opts = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName "InstaReportingWorker" -Action $action -Trigger $trigger -Settings $opts
+$root = "D:\Insta_Automation"
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $root `
+  -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$root\scripts\run_worker.ps1`""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 50)
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName "InstaReportingWorker" -Action $action -Trigger $trigger -Settings $settings -Principal $principal
 ```
+- Runs **only while you are logged on** (no password stored). Sleep/shutdown/logged-off hours
+  are skipped; `StartWhenAvailable` runs one catch-up cycle afterwards. Battery is allowed (laptop).
+- `IgnoreNew` + the database lease prevent overlapping cycles; a run is stopped after 50 min.
+- `scripts\run_worker.ps1` writes `logs\worker-<timestamp>-stdout.log` (cycle summary) and
+  `-stderr.log` (only when there were log lines/errors); logs older than 30 days are deleted.
+  `logs/` is git-ignored.
+
+**Check worker health**
+```powershell
+Get-ScheduledTaskInfo InstaReportingWorker        # LastRunTime, LastTaskResult (0 = ok), NextRunTime
+Get-Content (Get-ChildItem D:\Insta_Automation\logs\*-stdout.log | Sort-Object LastWriteTime | Select-Object -Last 1)
+```
+Expected: `account ... @<name>: up_to_date` most hours, `ok` with a `scheduled_daily` run about
+every 23 h. The Audit page (ADMIN) also lists recent worker cycles. Stop/start:
+`Disable-ScheduledTask InstaReportingWorker` / `Enable-ScheduledTask InstaReportingWorker`.
+
+**Check for a recorded 7-day value**
+Open the account's **Media & ingestion** page: the "7-day value" column shows `at 168.x h`
+(on time) or `late` with the real age; `pending` until then; "not available (first seen after
+192 h)" for posts found too late. A post must be published while the worker is running hourly
+and is captured between 168 h and 192 h after publication.
+
 Overlapping cycles are refused: a database lease (30 min) is renewed before each account and
 after every media item, and every renewal is checked atomically. If the lease was lost (it
 expired and another worker took it), the current run stops safely (status partial/failed, data
