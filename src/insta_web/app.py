@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
 
-from insta_sync.errors import MetaApiError
+from insta_sync.errors import MetaApiError, SheetsError
 
 from . import audit, google_oidc
 from . import ingestion as ing
@@ -21,7 +21,10 @@ from . import meta_callbacks
 from . import milestones as ms
 from . import models as m
 from . import services as svc
+from . import sheet_inspect as si
+from . import sources as src_svc
 from . import worker as wk
+from .sheet_inspect import SheetsReader
 from .google_oidc import GoogleOAuth
 from .db import as_utc, make_engine, make_session_factory, utcnow
 from .meta_connector import GraphClient, MetaOAuth, build_login_url
@@ -90,7 +93,7 @@ class CsrfError(Exception):
 
 
 def create_app(settings: Settings | None = None, *, session_factory=None,
-               graph_factory=None, oauth=None, google_oauth=None) -> FastAPI:
+               graph_factory=None, oauth=None, google_oauth=None, sheets_reader_factory=None) -> FastAPI:
     settings = settings or load_settings()
     install_log_redaction()
     if session_factory is None:
@@ -115,6 +118,9 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         lambda token: GraphClient(token, settings.graph_version))
     app.state.oauth = oauth or MetaOAuth(settings)
     app.state.google_oauth = google_oauth or GoogleOAuth(settings)
+    # Read-only Sheets access (spreadsheets.readonly scope) for Phase 5/6.
+    app.state.sheets_reader_factory = sheets_reader_factory or (
+        lambda sid: SheetsReader(settings.google_service_account_file, sid))
 
     # ------------------------------------------------------------ dependencies
     def get_db():
@@ -529,6 +535,135 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         return render(request, "media.html", user=user, a=acc, views=views, totals=totals,
                       runs=runs, errors=errors, max_media=settings.ingest_max_media,
                       milestones=milestones, too_late=too_late, ms_hours=(ms.MILESTONE_HOURS, ms.LATE_HOURS))
+
+
+    # ------------------------------------------------------------ Phase 5/6: sheet sources (read-only)
+    def _require_source(db, user, source_id):
+        source = db.get(m.SheetSource, source_id)
+        if source is None or not svc.can_access_client(db, user, source.client_id):
+            raise svc.AccessDenied("source")
+        return source
+
+    def _sheet_error_text(e: SheetsError) -> str:
+        hint = {"permission": "Share the sheet with the service account email (Viewer is enough).",
+                "not_found": "Check the URL, and share the sheet with the service account email.",
+                "api_disabled": "Enable the Google Sheets API for the service account's Cloud project.",
+                "auth": "Check GOOGLE_SERVICE_ACCOUNT_FILE in .env."}.get(e.kind, "")
+        return f"Google Sheets: {redact(str(e))[:300]} {hint}".strip()
+
+    @app.get("/sources", response_class=HTMLResponse)
+    def sources_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        ids = svc.accessible_client_ids(db, user)
+        q = select(m.SheetSource).order_by(m.SheetSource.id)
+        if ids is not None:
+            q = q.where(m.SheetSource.client_id.in_(ids or {-1}))
+        return render(request, "sources.html", user=user, sources=list(db.scalars(q)),
+                      clients=svc.visible_clients(db, user), can_manage=svc.can_manage_clients(user))
+
+    @app.post("/sources/validate", response_class=HTMLResponse, dependencies=[Depends(check_csrf)])
+    def source_validate(request: Request, client_id: int = Form(...), sheet: str = Form(...),
+                        user=Depends(current_user), db=Depends(get_db)):
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("source")
+        svc.require_client(db, user, client_id)
+        try:
+            sid = si.parse_spreadsheet_ref(sheet)
+            meta = src_svc.validate_access(app.state.sheets_reader_factory(sid))
+        except ValueError as e:
+            flash(request, "error", str(e))
+            return RedirectResponse("/sources", status_code=303)
+        except SheetsError as e:
+            flash(request, "error", _sheet_error_text(e))
+            return RedirectResponse("/sources", status_code=303)
+        return render(request, "source_tabs.html", user=user, client=db.get(m.Client, client_id),
+                      spreadsheet_id=sid, meta=meta)
+
+    @app.post("/sources", dependencies=[Depends(check_csrf)])
+    def source_create(request: Request, client_id: int = Form(...), spreadsheet_id: str = Form(...),
+                      title: str = Form(""), tab: str = Form(...), is_test_copy: str = Form(""),
+                      user=Depends(current_user), db=Depends(get_db)):
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("source")
+        svc.require_client(db, user, client_id)
+        try:
+            source = src_svc.create_source(db, user, client_id, si.parse_spreadsheet_ref(spreadsheet_id), title,
+                                           tab, app.state.sheets_reader_factory(spreadsheet_id),
+                                           is_test_copy=bool(is_test_copy))
+        except (ValueError, src_svc.SourceError) as e:
+            db.rollback()
+            flash(request, "error", str(e))
+            return RedirectResponse("/sources", status_code=303)
+        except SheetsError as e:
+            flash(request, "error", _sheet_error_text(e))
+            return RedirectResponse("/sources", status_code=303)
+        audit.record(db, "source.connect", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=client_id, details={"tab": tab, "test_copy": bool(is_test_copy)})
+        return RedirectResponse(f"/sources/{source.id}", status_code=303)
+
+    @app.get("/sources/{source_id}", response_class=HTMLResponse)
+    def source_page(request: Request, source_id: int, status: str | None = None,
+                    user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        scan = src_svc.latest_scan(db, source.id)
+        rows = src_svc.scan_links_rows(db, scan.id, status) if scan else []
+        accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount))}
+        return render(request, "source.html", user=user, source=source, fields=si.FIELDS,
+                      mapping={mp.column_index: mp for mp in src_svc.mappings(db, source.id).values()},
+                      scan=scan, rows=rows, status_filter=status, accounts=accounts,
+                      can_manage=svc.can_manage_clients(user))
+
+    @app.post("/sources/{source_id}/inspect", dependencies=[Depends(check_csrf)])
+    def source_inspect(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        try:
+            src_svc.inspect_source(db, source, app.state.sheets_reader_factory(source.spreadsheet_id))
+            flash(request, "ok" if source.status != "drifted" else "error",
+                  "Sheet re-inspected." if source.status != "drifted"
+                  else "The header row changed since the mapping was confirmed. Review and confirm again.")
+        except SheetsError as e:
+            flash(request, "error", _sheet_error_text(e))
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/mapping", dependencies=[Depends(check_csrf)])
+    async def source_mapping(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("mapping")
+        form = await request.form()
+        choices = {}
+        for key, value in form.items():
+            if key.startswith("field_"):
+                try:
+                    choices[int(key.removeprefix("field_"))] = str(value)
+                except ValueError:
+                    continue
+        try:
+            rows = src_svc.confirm_mapping(db, user, source, choices)
+        except src_svc.SourceError as e:
+            db.rollback()
+            flash(request, "error", str(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        audit.record(db, "source.mapping_confirm", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id,
+                     details={"fields": [f"{r.column_letter}={r.field}" for r in rows]})
+        flash(request, "ok", f"Mapping confirmed ({len(rows)} columns).")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/scan", dependencies=[Depends(check_csrf)])
+    def source_scan(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        try:
+            scan = src_svc.scan_links(db, user, source, app.state.sheets_reader_factory(source.spreadsheet_id))
+        except src_svc.SourceError as e:
+            flash(request, "error", str(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        except SheetsError as e:
+            flash(request, "error", _sheet_error_text(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        audit.record(db, "source.link_scan", actor=user, entity_type="link_scan", entity_id=scan.id,
+                     client_id=source.client_id, details={k: v for k, v in scan.counts.items() if v})
+        flash(request, "ok", f"Scanned {scan.counts.get('total', 0)} links: {scan.counts.get('matched', 0)} matched.")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     # ------------------------------------------------------------ audit log
     @app.get("/audit", response_class=HTMLResponse)

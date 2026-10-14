@@ -1,0 +1,26 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Client sheets</h1>
+<p class="small muted">Sheets are read with a read-only Google permission. Share each sheet with the service account
+(Viewer is enough to inspect and match). Nothing is written to client sheets.</p>
+{% if can_manage and clients %}
+<form method="post" action="/sources/validate" class="grid">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<label>Client<br><select name="client_id">{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></label>
+<label>Google Sheet URL or ID<br><input name="sheet" required placeholder="https://docs.google.com/spreadsheets/d/..."></label>
+<div><br><button class="btn">Check access</button></div>
+</form>
+{% elif not clients %}<p class="muted">Create a client first.</p>{% endif %}
+</div>
+<div class="card"><h2>Connected tabs</h2>
+{% if sources %}
+<table><tr><th>Client</th><th>Spreadsheet / tab</th><th>Status</th><th>Inspected (UTC)</th></tr>
+{% for s in sources %}<tr>
+<td>{{ s.client.name }}</td>
+<td><a href="/sources/{{ s.id }}">{{ s.spreadsheet_title or s.spreadsheet_id }} / {{ s.tab_name }}</a>
+{% if s.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected</span>{% endif %}</td>
+<td><span class="pill {{ 'run-success' if s.status == 'mapped' else 'run-partial' }}">{{ s.status }}</span></td>
+<td class="small">{{ s.inspected_at.strftime('%Y-%m-%d %H:%M') if s.inspected_at else '' }}</td>
+</tr>{% endfor %}</table>
+{% else %}<p class="muted">No sheets connected yet.</p>{% endif %}
+</div>
+{% endblock %}

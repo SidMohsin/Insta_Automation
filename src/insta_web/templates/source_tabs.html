@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Access OK: {{ meta.title }}</h1>
+<p class="small muted">Client: {{ client.name }}. Choose the tab that lists the posts (it is read only).</p>
+<form method="post" action="/sources">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="client_id" value="{{ client.id }}">
+<input type="hidden" name="spreadsheet_id" value="{{ spreadsheet_id }}">
+<input type="hidden" name="title" value="{{ meta.title }}">
+<table><tr><th></th><th>Tab</th><th>Rows</th><th>Columns</th></tr>
+{% for t in meta.tabs %}<tr>
+<td><input type="radio" name="tab" value="{{ t.title }}" required aria-label="{{ t.title }}"></td>
+<td>{{ t.title }}</td><td class="small">{{ t.rows }}</td><td class="small">{{ t.cols }}</td></tr>{% endfor %}
+</table>
+<p><label><input type="checkbox" name="is_test_copy" value="1"> This spreadsheet is a <strong>test copy</strong>
+(may receive writes later, after a reviewed preview). Leave unchecked for client/production sheets.</label></p>
+<p><button class="btn">Connect and inspect</button> <a href="/sources">Cancel</a></p>
+</form></div>
+{% endblock %}

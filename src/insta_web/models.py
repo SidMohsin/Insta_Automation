@@ -338,3 +338,76 @@ class MetaCallbackReceipt(Base):
     issued_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confirmation_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+# ---------------------------------------------------------------- sheet sources, mappings, link scans (migration 0005)
+class SheetSource(Base):
+    """One tab of a client's Google Sheet, connected read-only. `protected` sources can
+    never be written by the tool (Phase 8 writes only to sources marked as test copies)."""
+    __tablename__ = "sheet_sources"
+    __table_args__ = (UniqueConstraint("spreadsheet_id", "tab_name", name="uq_source_sheet_tab"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True)
+    spreadsheet_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    spreadsheet_title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    tab_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    header_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    header_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    inspection: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="unmapped")  # unmapped|mapped|drifted|error
+    protected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_test_copy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    client: Mapped[Client] = relationship()
+
+
+class ColumnMapping(Base):
+    """A confirmed column -> field mapping for a source (only confirmed rows exist)."""
+    __tablename__ = "column_mappings"
+    __table_args__ = (UniqueConstraint("source_id", "column_index", name="uq_mapping_source_column"),
+                      UniqueConstraint("source_id", "field", name="uq_mapping_source_field"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sheet_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    column_index: Mapped[int] = mapped_column(Integer, nullable=False)   # 0-based
+    column_letter: Mapped[str] = mapped_column(String(8), nullable=False)
+    header: Mapped[str] = mapped_column(String(500), nullable=False)
+    field: Mapped[str] = mapped_column(String(32), nullable=False)
+    write_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="never")  # never|fill_if_empty|managed
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    confirmed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class LinkScan(Base):
+    """One read-only scan of a source's link column, matched against indexed media."""
+    __tablename__ = "link_scans"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sheet_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    header_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class PostLink(Base):
+    """One sheet row's link and its single match status in a scan."""
+    __tablename__ = "post_links"
+    __table_args__ = (UniqueConstraint("scan_id", "row_number", name="uq_post_link_scan_row"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = mapped_column(ForeignKey("link_scans.id", ondelete="CASCADE"), nullable=False, index=True)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    raw_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    normalized_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    shortcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    media_id: Mapped[int | None] = mapped_column(ForeignKey("media.id", ondelete="SET NULL"), nullable=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("instagram_accounts.id", ondelete="SET NULL"), nullable=True)
+    brand_in_sheet: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    brand_mismatch: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")

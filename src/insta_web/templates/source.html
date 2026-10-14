@@ -1,0 +1,66 @@
+{% extends "base.html" %}{% block content %}
+{% set insp = source.inspection or {} %}
+<div class="card">
+<h1>{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</h1>
+<p class="small muted">Client: {{ source.client.name }} &middot;
+{% if source.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected (never written)</span>{% endif %}
+&middot; status <span class="pill {{ 'run-success' if source.status == 'mapped' else 'run-partial' }}">{{ source.status }}</span>
+&middot; header row {{ source.header_row or '?' }} &middot; {{ insp.data_rows or 0 }} data rows
+{% if source.inspected_at %}&middot; inspected {{ source.inspected_at.strftime('%Y-%m-%d %H:%M UTC') }}{% endif %}</p>
+{% if source.last_error %}<div class="flash error">{{ source.last_error }}</div>{% endif %}
+{% if source.status == 'drifted' %}<div class="flash error">The header row changed since the mapping was confirmed. Review the columns below and confirm again; scanning is blocked until then.</div>{% endif %}
+<form method="post" action="/sources/{{ source.id }}/inspect" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">Re-inspect sheet</button></form>
+</div>
+
+<div class="card"><h2>Column mapping</h2>
+<p class="small muted">Proposals are only suggestions. Nothing is used until you confirm. Formula columns can never receive values.
+A "Instagram post link" column is required.</p>
+{% if insp.columns %}
+<form method="post" action="/sources/{{ source.id }}/mapping">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<div style="overflow-x:auto"><table>
+<tr><th>Col</th><th>Header</th><th>Filled / formulas</th><th>Samples</th><th>Field</th></tr>
+{% for c in insp.columns %}{% set current = mapping.get(c.index) %}{% set chosen = current.field if current else (c.proposed_field if source.status == 'unmapped' and c.confidence >= 0.8 and not c.formula_column else 'ignore') %}
+<tr class="small">
+<td>{{ c.letter }}</td>
+<td>{{ c.header }}{% if c.formula_column %} <span class="pill run-partial">formula</span>{% endif %}
+{% if c.age %} <span class="pill disabled">age {{ c.age }}</span>{% endif %}</td>
+<td>{{ c.non_empty }}{% if c.formulas %} / {{ c.formulas }}{% endif %}</td>
+<td class="muted">{{ c.samples | join(' | ') }}</td>
+<td>{% if c.protected_reason %}<select name="field_{{ c.index }}" disabled aria-label="protected column"><option value="ignore">(ignore)</option></select>
+<div class="muted">protected: {{ c.protected_reason }}</div>
+{% else %}<select name="field_{{ c.index }}">
+<option value="ignore">(ignore)</option>
+{% for key, spec in fields.items() %}<option value="{{ key }}" {% if key == chosen %}selected{% endif %}>{{ spec.label }}</option>{% endfor %}
+</select>{% if c.proposed_field != 'ignore' and not current %}<div class="muted">suggested: {{ fields[c.proposed_field].label }} ({{ (c.confidence * 100) | int }}%){% if c.needs_confirmation %}, check{% endif %}</div>{% endif %}
+{% if c.note %}<div class="err small">{{ c.note }}</div>{% endif %}{% endif %}</td>
+</tr>{% endfor %}</table></div>
+{% if can_manage %}<p><button class="btn">Confirm mapping</button></p>{% endif %}
+</form>
+{% else %}<p class="muted">No inspection data yet.</p>{% endif %}
+</div>
+
+<div class="card"><h2>Link matching</h2>
+<p class="small muted">Reads the link column (read-only) and matches each link to stored Instagram posts of this client's connected accounts.</p>
+<form method="post" action="/sources/{{ source.id }}/scan" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>Scan links</button></form>
+{% if scan %}
+<p class="small">Last scan {{ scan.started_at.strftime('%Y-%m-%d %H:%M UTC') }}: {{ scan.counts.total }} links.
+{% for k in ['matched','other_client','ambiguous','index_incomplete','not_found','unsupported_url','external_link','not_a_url'] %}{% if scan.counts.get(k) %}
+<a href="?status={{ k }}">{{ k.replace('_', ' ') }}: {{ scan.counts[k] }}</a> &middot; {% endif %}{% endfor %}
+{% if scan.counts.duplicates %}duplicates: {{ scan.counts.duplicates }} &middot; {% endif %}
+{% if scan.counts.brand_mismatch %}brand mismatch: {{ scan.counts.brand_mismatch }} &middot; {% endif %}
+{% if status_filter %}<a href="/sources/{{ source.id }}">show all</a>{% endif %}</p>
+<div style="overflow-x:auto"><table>
+<tr><th>Row</th><th>Link</th><th>Status</th><th>Account / post</th><th>Notes</th></tr>
+{% for r in rows %}<tr class="small">
+<td>{{ r.row_number }}</td>
+<td class="muted">{{ r.raw_url[:70] }}</td>
+<td><span class="pill {{ 'run-success' if r.status == 'matched' else 'run-partial' }}">{{ r.status.replace('_', ' ') }}</span></td>
+<td>{% if r.account_id and accounts.get(r.account_id) %}@{{ accounts[r.account_id].ig_username }}{% endif %}{% if r.shortcode %}<div class="muted">{{ r.shortcode }}</div>{% endif %}</td>
+<td class="muted">{{ r.detail }}</td>
+</tr>{% endfor %}</table></div>
+{% endif %}
+</div>
+<p><a href="/sources">Back to sheets</a></p>
+{% endblock %}

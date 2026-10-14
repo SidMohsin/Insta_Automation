@@ -42,6 +42,8 @@ class Settings:
     meta_redirect_uri: str = DEFAULT_REDIRECT_URI
     graph_version: str = "v23.0"
     ingest_max_media: int = 1000  # safety limit per ingestion run; reaching it marks the run partial
+    # Google service-account key file (same variable the legacy CLI uses); used for Sheets.
+    google_service_account_file: str = ""
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
     google_workspace_domain: str = ""
@@ -140,6 +142,7 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
         meta_redirect_uri=os.environ.get("META_REDIRECT_URI", "").strip() or DEFAULT_REDIRECT_URI,
         graph_version=os.environ.get("META_GRAPH_VERSION", "").strip() or "v23.0",
         ingest_max_media=ingest_max_media,
+        google_service_account_file=os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip(),
     )
     return settings, problems
 

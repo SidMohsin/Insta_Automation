@@ -197,6 +197,22 @@ audit_log, meta_deletion_requests) and `0004_identity_receipts_run_guard` (addit
 user_identities, meta_callback_receipts, one-running-run-per-account index). Back up
 `data/app.db` before `python -m insta_web migrate`.
 
+## 10. Client sheets: read-only inspection and link matching (Phases 5-6)
+**Sheets** page -> choose the client, paste the sheet URL -> **Check access** -> pick the tab.
+- Access uses the service account with the **read-only** Google scope (`spreadsheets.readonly`);
+  the tool cannot write to these sheets. Share the sheet with the service-account email (Viewer).
+  New sheets are **protected** unless explicitly marked as a test copy.
+- Inspection finds the header row, flags formula columns and proposes a field per column
+  (post link, brand, content type, date, 7-day metrics). Nothing is used until **Confirm mapping**;
+  formula columns can never receive values; a post-link column is required.
+- If the header row changes later, the source becomes `drifted` and scanning stops until the
+  mapping is confirmed again.
+- **Scan links** reads the link column and gives every link one status: `matched` (post of a
+  connected account of this client), `other_client`, `ambiguous`, `index_incomplete`, `not_found`,
+  `unsupported_url`, `external_link`, `not_a_url`; duplicates and brand mismatches are flagged.
+  A post is only ever linked to the account that owns it. Run media ingestion first so posts are indexed.
+- Migration `0005_sheet_sources_links` (additive).
+
 ## Tests
 ```powershell
 python -m pytest            # unit tests (mocked), includes the original CLI tests
