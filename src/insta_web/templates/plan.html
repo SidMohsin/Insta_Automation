@@ -14,6 +14,24 @@ ageless columns {{ 'planned' if plan.settings.allow_ageless_columns else 'not pl
 <a href="?decision={{ d }}">{{ d.replace('_', ' ') }}: {{ plan.counts[d] }}</a> &middot; {% endif %}{% endfor %}
 {% if decision_filter %}<a href="/plans/{{ plan.id }}">show all</a>{% endif %}</p>
 </div>
+{% set proposals = plan.counts.get('propose', 0) %}
+<div class="card"><h2>Apply to sheet</h2>
+{% if blockers %}
+<div class="flash error"><strong>Apply is blocked.</strong><ul class="small">{% for b in blockers %}<li>{{ b }}</li>{% endfor %}</ul></div>
+{% elif not proposals %}<p class="muted small">Nothing to apply: this preview has no proposed cells.</p>
+{% elif can_manage %}
+<p class="small">Writes the {{ proposals }} proposed cell(s) to <strong>{{ source.spreadsheet_title }} / {{ source.tab_name }}</strong> (test copy).
+Each cell is re-read first: anything filled, changed or turned into a formula since this preview is skipped, never overwritten.
+Every write is recorded in the ledger and read back.</p>
+<form method="post" action="/plans/{{ plan.id }}/apply">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="expected_proposals" value="{{ proposals }}">
+<label class="small"><input type="checkbox" name="reviewed" value="1"> I reviewed all {{ proposals }} proposed cells in this preview.</label>
+<p><button class="btn">Apply {{ proposals }} cell(s)</button></p>
+</form>
+{% endif %}
+{% if runs %}<p class="small">Apply runs: {% for r in runs %}<a href="/applies/{{ r.id }}">#{{ r.id }} {{ r.status }}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>{% endif %}
+</div>
 <div class="card"><div style="overflow-x:auto"><table>
 <tr><th>Row</th><th>Cell</th><th>Post</th><th>Metric</th><th>7-day capture</th><th>Proposed</th><th>Existing</th><th>Decision</th></tr>
 {% for it in items %}<tr class="small">

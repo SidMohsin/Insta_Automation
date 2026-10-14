@@ -453,3 +453,38 @@ class WritePlanItem(Base):
     existing_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     decision: Mapped[str] = mapped_column(String(40), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+# ---------------------------------------------------------------- Phase 8 guarded apply + ledger (migration 0007)
+class ApplyRun(Base):
+    """One attempt to apply the 'propose' items of a reviewed plan to a TEST-COPY sheet."""
+    __tablename__ = "apply_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("write_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sheet_sources.id", ondelete="CASCADE"), nullable=False)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WriteLedgerEntry(Base):
+    """Durable record of one cell decision during an apply. Written as 'planned' BEFORE any
+    write call, then updated, so an interrupted apply is always visible and resumable."""
+    __tablename__ = "write_ledger"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    apply_run_id: Mapped[int] = mapped_column(ForeignKey("apply_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_item_id: Mapped[int] = mapped_column(ForeignKey("write_plan_items.id", ondelete="CASCADE"), nullable=False,
+                                              index=True)
+    spreadsheet_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    tab_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    cell: Mapped[str] = mapped_column(String(16), nullable=False)
+    value_before: Mapped[str | None] = mapped_column(Text, nullable=True)   # as re-read just before writing
+    new_value: Mapped[str] = mapped_column(Text, nullable=False)
+    read_back: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

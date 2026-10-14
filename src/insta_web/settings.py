@@ -44,6 +44,8 @@ class Settings:
     ingest_max_media: int = 1000  # safety limit per ingestion run; reaching it marks the run partial
     # Google service-account key file (same variable the legacy CLI uses); used for Sheets.
     google_service_account_file: str = ""
+    # Phase 8: Google Sheets writes are OFF unless explicitly enabled (and only to test copies).
+    sheets_write_enabled: bool = False
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
     google_workspace_domain: str = ""
@@ -143,6 +145,7 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
         graph_version=os.environ.get("META_GRAPH_VERSION", "").strip() or "v23.0",
         ingest_max_media=ingest_max_media,
         google_service_account_file=os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip(),
+        sheets_write_enabled=_flag("SHEETS_WRITE_ENABLED"),
     )
     return settings, problems
 

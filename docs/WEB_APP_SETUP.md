@@ -229,6 +229,19 @@ header and mapping, matches links, and stores a reviewable plan; it makes **no w
   columns without a stated age not planned.
 - Migration `0006_write_plans` (additive). Applying a plan is Phase 8 (not implemented).
 
+## 12. Guarded apply (Phase 8, test copies only)
+Writing is **off** unless `SHEETS_WRITE_ENABLED=1` is in `.env`, and it only works on sheets connected
+as a **test copy** (shared with the service account as Editor). Client sheets stay protected.
+On a preview: tick "I reviewed all N proposed cells" -> **Apply**. The apply:
+- refuses stale previews (> 24 h), changed headers/mappings, or a different number of proposals;
+- re-reads every target cell and its row's link first: cells filled, edited, turned into formulas,
+  or rows whose post changed since the preview are skipped, never overwritten;
+- records each cell in the **write ledger** before writing, writes raw values in one batch, then
+  reads them back (`verified` / `verify_failed`);
+- can be re-run safely: already verified cells are not written again; failed or interrupted
+  writes are retried (a value that already landed is recognised as `already_present`).
+Migration `0007_apply_ledger` (additive).
+
 ## Tests
 ```powershell
 python -m pytest            # unit tests (mocked), includes the original CLI tests

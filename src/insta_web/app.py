@@ -21,11 +21,13 @@ from . import meta_callbacks
 from . import milestones as ms
 from . import models as m
 from . import services as svc
+from . import applier as ap
 from . import planner as pl
 from . import sheet_inspect as si
 from . import sources as src_svc
 from . import worker as wk
 from .sheet_inspect import SheetsReader
+from .sheet_writer import SheetsWriter
 from .google_oidc import GoogleOAuth
 from .db import as_utc, make_engine, make_session_factory, utcnow
 from .meta_connector import GraphClient, MetaOAuth, build_login_url
@@ -94,7 +96,8 @@ class CsrfError(Exception):
 
 
 def create_app(settings: Settings | None = None, *, session_factory=None,
-               graph_factory=None, oauth=None, google_oauth=None, sheets_reader_factory=None) -> FastAPI:
+               graph_factory=None, oauth=None, google_oauth=None, sheets_reader_factory=None,
+               sheets_writer_factory=None) -> FastAPI:
     settings = settings or load_settings()
     install_log_redaction()
     if session_factory is None:
@@ -122,6 +125,10 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     # Read-only Sheets access (spreadsheets.readonly scope) for Phase 5/6.
     app.state.sheets_reader_factory = sheets_reader_factory or (
         lambda sid: SheetsReader(settings.google_service_account_file, sid))
+    # Phase 8 writer (read-write scope). Only used by the guarded apply, which refuses to run
+    # unless SHEETS_WRITE_ENABLED is on and the sheet is a test copy.
+    app.state.sheets_writer_factory = sheets_writer_factory or (
+        lambda sid: SheetsWriter(settings.google_service_account_file, sid))
 
     # ------------------------------------------------------------ dependencies
     def get_db():
@@ -717,8 +724,46 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             q = q.where(m.WritePlanItem.decision == decision)
         items = list(db.scalars(q.order_by(m.WritePlanItem.row_number, m.WritePlanItem.column_index)))
         accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount))}
+        runs = list(db.scalars(select(m.ApplyRun).where(m.ApplyRun.plan_id == plan.id).order_by(m.ApplyRun.id.desc())))
         return render(request, "plan.html", user=user, plan=plan, source=source, items=items,
-                      decision_filter=decision, decisions=pl.DECISIONS, accounts=accounts)
+                      decision_filter=decision, decisions=pl.DECISIONS, accounts=accounts,
+                      blockers=ap.blockers(settings, source, plan), runs=runs,
+                      can_manage=svc.can_manage_clients(user), done_ids=ap.done_item_ids(db, plan.id))
+
+    # ------------------------------------------------------------ Phase 8: guarded apply (test copies only)
+    @app.post("/plans/{plan_id}/apply", dependencies=[Depends(check_csrf)])
+    def plan_apply(request: Request, plan_id: int, expected_proposals: int = Form(...), reviewed: str = Form(""),
+                   user=Depends(current_user), db=Depends(get_db)):
+        plan = db.get(m.WritePlan, plan_id)
+        if plan is None:
+            raise svc.AccessDenied("plan")
+        source = _require_source(db, user, plan.source_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("apply")
+        if not reviewed:
+            flash(request, "error", "Tick the box confirming you reviewed every proposed cell.")
+            return RedirectResponse(f"/plans/{plan_id}", status_code=303)
+        try:
+            run = ap.apply_plan(db, user, plan, app.state.sheets_writer_factory(source.spreadsheet_id), settings,
+                                expected_proposals=expected_proposals)
+        except ap.ApplyBlocked as e:
+            db.rollback()
+            audit.record(db, "plan.apply", actor=user, entity_type="write_plan", entity_id=plan.id,
+                         client_id=source.client_id, outcome="blocked", details={"reason": str(e)[:300]})
+            flash(request, "error", f"Apply blocked: {e}")
+            return RedirectResponse(f"/plans/{plan_id}", status_code=303)
+        audit.record(db, "plan.apply", actor=user, entity_type="apply_run", entity_id=run.id,
+                     client_id=source.client_id, outcome=run.status,
+                     details={k: v for k, v in run.counts.items() if v})
+        return RedirectResponse(f"/applies/{run.id}", status_code=303)
+
+    @app.get("/applies/{run_id}", response_class=HTMLResponse)
+    def apply_page(request: Request, run_id: int, user=Depends(current_user), db=Depends(get_db)):
+        run = db.get(m.ApplyRun, run_id)
+        if run is None:
+            raise svc.AccessDenied("apply run")
+        source = _require_source(db, user, run.source_id)
+        return render(request, "apply.html", user=user, run=run, source=source, entries=ap.ledger(db, run.id))
 
     # ------------------------------------------------------------ audit log
     @app.get("/audit", response_class=HTMLResponse)

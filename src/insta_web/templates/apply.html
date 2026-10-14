@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block content %}
+<div class="card">
+<h1>Apply run #{{ run.id }}: {{ run.status }}</h1>
+<p class="small muted">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }} &middot;
+started {{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}{% if run.finished_at %}, finished {{ run.finished_at.strftime('%H:%M:%S') }}{% endif %}
+&middot; <a href="/plans/{{ run.plan_id }}">preview #{{ run.plan_id }}</a></p>
+{% if run.error_summary %}<div class="flash error">{{ run.error_summary }}</div>{% endif %}
+<p class="small">{% for k, v in run.counts.items() %}{% if v %}{{ k.replace('_', ' ') }}: <strong>{{ v }}</strong> &middot; {% endif %}{% endfor %}</p>
+</div>
+<div class="card"><h2>Write ledger</h2>
+{% if entries %}<div style="overflow-x:auto"><table>
+<tr><th>Cell</th><th>Before</th><th>Written</th><th>Read back</th><th>Status</th></tr>
+{% for e in entries %}<tr class="small">
+<td>{{ e.cell }}</td>
+<td>{% if e.value_before is not none %}{{ e.value_before }}{% else %}<span class="muted">blank</span>{% endif %}</td>
+<td>{{ e.new_value }}</td>
+<td>{{ e.read_back if e.read_back is not none else '' }}</td>
+<td><span class="pill {{ 'run-success' if e.status in ('verified', 'already_present') else 'run-partial' }}">{{ e.status.replace('_', ' ') }}</span>
+{% if e.detail %}<div class="muted">{{ e.detail }}</div>{% endif %}</td>
+</tr>{% endfor %}</table></div>
+{% else %}<p class="muted">No cells were processed in this run.</p>{% endif %}
+</div>
+{% endblock %}
