@@ -361,6 +361,8 @@ class SheetSource(Base):
     inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Phase 7 per-sheet planning settings (provisional business definitions); None = defaults.
+    plan_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     client: Mapped[Client] = relationship()
 
@@ -411,3 +413,43 @@ class PostLink(Base):
     brand_mismatch: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+# ---------------------------------------------------------------- Phase 7 dry-run plans (migration 0006)
+class WritePlan(Base):
+    """A reviewable dry-run preview for one source. Nothing is written by creating it."""
+    __tablename__ = "write_plans"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sheet_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    header_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="preview")
+
+    source: Mapped[SheetSource] = relationship()
+
+
+class WritePlanItem(Base):
+    """One planned decision for a sheet row (and destination column, when applicable)."""
+    __tablename__ = "write_plan_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("write_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    column_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    column_letter: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    field: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    metric: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    raw_link: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    link_status: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    shortcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    media_id: Mapped[int | None] = mapped_column(ForeignKey("media.id", ondelete="SET NULL"), nullable=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("instagram_accounts.id", ondelete="SET NULL"), nullable=True)
+    milestone_captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    milestone_age_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    milestone_late: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    proposed_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    existing_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision: Mapped[str] = mapped_column(String(40), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")

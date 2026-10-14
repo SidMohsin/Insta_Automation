@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block content %}
+<div class="card">
+<h1>Dry-run preview #{{ plan.id }}</h1>
+<p class="small muted">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }} &middot;
+built {{ plan.created_at.strftime('%Y-%m-%d %H:%M UTC') }} &middot; {{ plan.counts.link_rows }} link rows.
+<strong>Nothing has been written to the sheet.</strong></p>
+<p class="small"><span class="pill run-partial">provisional settings</span>
+Viewers = Instagram {{ plan.settings.reach_metric }} &middot;
+Engagement = {{ 'Instagram total_interactions' if plan.settings.engagement_metric == 'total_interactions' else 'likes + comments + shares + saves' }} &middot;
+late 7-day values {{ 'included' if plan.settings.include_late else 'excluded' }} &middot;
+ageless columns {{ 'planned' if plan.settings.allow_ageless_columns else 'not planned' }}
+<span class="muted">(defaults pending business confirmation)</span></p>
+<p class="small">{% for d in decisions %}{% if plan.counts.get(d) %}
+<a href="?decision={{ d }}">{{ d.replace('_', ' ') }}: {{ plan.counts[d] }}</a> &middot; {% endif %}{% endfor %}
+{% if decision_filter %}<a href="/plans/{{ plan.id }}">show all</a>{% endif %}</p>
+</div>
+<div class="card"><div style="overflow-x:auto"><table>
+<tr><th>Row</th><th>Cell</th><th>Post</th><th>Metric</th><th>7-day capture</th><th>Proposed</th><th>Existing</th><th>Decision</th></tr>
+{% for it in items %}<tr class="small">
+<td>{{ it.row_number }}</td>
+<td>{{ it.column_letter }}{{ it.row_number if it.column_letter else '' }}{% if it.field %}<div class="muted">{{ it.field }}</div>{% endif %}</td>
+<td>{% if it.account_id and accounts.get(it.account_id) %}@{{ accounts[it.account_id].ig_username }}{% endif %}
+<div class="muted">{{ it.shortcode or it.raw_link[:40] }}</div></td>
+<td>{{ it.metric }}</td>
+<td>{% if it.milestone_captured_at %}{{ it.milestone_captured_at.strftime('%Y-%m-%d %H:%M') }}<div class="muted">at {{ '%.1f' % it.milestone_age_hours }} h{% if it.milestone_late %}, late{% endif %}</div>{% endif %}</td>
+<td>{% if it.proposed_value is not none %}<strong>{{ it.proposed_value }}</strong>{% endif %}</td>
+<td>{% if it.existing_value is not none %}{{ it.existing_value }}{% else %}<span class="muted">blank</span>{% endif %}</td>
+<td><span class="pill {{ 'run-success' if it.decision == 'propose' else ('disabled' if it.decision in ('already_filled_same', 'not_a_post_link') else 'run-partial') }}">{{ it.decision.replace('_', ' ') }}</span>
+<div class="muted">{{ it.reason }}</div></td>
+</tr>{% endfor %}</table></div></div>
+<p><a href="/sources/{{ source.id }}">Back to the sheet</a></p>
+{% endblock %}

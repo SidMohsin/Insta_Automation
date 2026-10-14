@@ -213,6 +213,22 @@ user_identities, meta_callback_receipts, one-running-run-per-account index). Bac
   A post is only ever linked to the account that owns it. Run media ingestion first so posts are indexed.
 - Migration `0005_sheet_sources_links` (additive).
 
+## 11. Dry-run preview (Phase 7, no writes)
+On a mapped sheet: **Build dry-run preview**. The planner reads the sheet (read-only), re-checks the
+header and mapping, matches links, and stores a reviewable plan; it makes **no write calls**.
+- 7-day columns get values **only from a post's 7-day capture** (>= 168 h), never today's totals.
+  No capture -> blank with the reason (window not reached, first seen after 192 h, not captured).
+- Late captures (>= 192 h) are excluded and shown as `late value available` unless the sheet
+  setting "Include late 7-day values" is on.
+- Missing/unsupported metrics stay blank. Any non-blank cell (`0`, `0.0`, `NA`, text) is kept;
+  a different value is shown as a conflict. Formula cells and protected columns are never targets.
+- Duplicate links: only the first row is planned; later rows are flagged. Unmatched links and
+  non-post links are listed with their status.
+- Provisional per-sheet settings (pending team confirmation): Viewers = `reach`;
+  Engagement = `total_interactions` (or likes + comments + shares + saves); late values excluded;
+  columns without a stated age not planned.
+- Migration `0006_write_plans` (additive). Applying a plan is Phase 8 (not implemented).
+
 ## Tests
 ```powershell
 python -m pytest            # unit tests (mocked), includes the original CLI tests

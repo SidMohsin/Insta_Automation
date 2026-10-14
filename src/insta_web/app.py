@@ -21,6 +21,7 @@ from . import meta_callbacks
 from . import milestones as ms
 from . import models as m
 from . import services as svc
+from . import planner as pl
 from . import sheet_inspect as si
 from . import sources as src_svc
 from . import worker as wk
@@ -607,10 +608,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         scan = src_svc.latest_scan(db, source.id)
         rows = src_svc.scan_links_rows(db, scan.id, status) if scan else []
         accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount))}
+        plans = list(db.scalars(select(m.WritePlan).where(m.WritePlan.source_id == source.id)
+                                .order_by(m.WritePlan.id.desc()).limit(5)))
         return render(request, "source.html", user=user, source=source, fields=si.FIELDS,
                       mapping={mp.column_index: mp for mp in src_svc.mappings(db, source.id).values()},
                       scan=scan, rows=rows, status_filter=status, accounts=accounts,
-                      can_manage=svc.can_manage_clients(user))
+                      can_manage=svc.can_manage_clients(user), plan_settings=pl.effective_settings(source),
+                      reach_options=pl.REACH_OPTIONS, engagement_options=pl.ENGAGEMENT_OPTIONS, plans=plans)
 
     @app.post("/sources/{source_id}/inspect", dependencies=[Depends(check_csrf)])
     def source_inspect(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
@@ -664,6 +668,57 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                      client_id=source.client_id, details={k: v for k, v in scan.counts.items() if v})
         flash(request, "ok", f"Scanned {scan.counts.get('total', 0)} links: {scan.counts.get('matched', 0)} matched.")
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+
+    # ------------------------------------------------------------ Phase 7: dry-run planner (no writes)
+    @app.post("/sources/{source_id}/plan-settings", dependencies=[Depends(check_csrf)])
+    def source_plan_settings(request: Request, source_id: int, reach_metric: str = Form("reach"),
+                             engagement_metric: str = Form("total_interactions"), include_late: str = Form(""),
+                             allow_ageless_columns: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("plan settings")
+        if reach_metric not in pl.REACH_OPTIONS or engagement_metric not in pl.ENGAGEMENT_OPTIONS:
+            flash(request, "error", "Unknown metric definition.")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        source.plan_settings = {"reach_metric": reach_metric, "engagement_metric": engagement_metric,
+                                "include_late": bool(include_late), "allow_ageless_columns": bool(allow_ageless_columns)}
+        db.commit()
+        audit.record(db, "source.plan_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details=source.plan_settings)
+        flash(request, "ok", "Planning settings saved (provisional, pending business confirmation).")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/plan", dependencies=[Depends(check_csrf)])
+    def source_plan(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        try:
+            plan = pl.build_plan(db, user, source, app.state.sheets_reader_factory(source.spreadsheet_id))
+        except pl.PlanError as e:
+            db.rollback()
+            flash(request, "error", str(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        except SheetsError as e:
+            flash(request, "error", _sheet_error_text(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        audit.record(db, "plan.dry_run", actor=user, entity_type="write_plan", entity_id=plan.id,
+                     client_id=source.client_id, details={k: v for k, v in plan.counts.items() if v})
+        return RedirectResponse(f"/plans/{plan.id}", status_code=303)
+
+    @app.get("/plans/{plan_id}", response_class=HTMLResponse)
+    def plan_page(request: Request, plan_id: int, decision: str | None = None,
+                  user=Depends(current_user), db=Depends(get_db)):
+        plan = db.get(m.WritePlan, plan_id)
+        if plan is None:
+            raise svc.AccessDenied("plan")
+        source = _require_source(db, user, plan.source_id)
+        q = select(m.WritePlanItem).where(m.WritePlanItem.plan_id == plan.id)
+        if decision:
+            q = q.where(m.WritePlanItem.decision == decision)
+        items = list(db.scalars(q.order_by(m.WritePlanItem.row_number, m.WritePlanItem.column_index)))
+        accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount))}
+        return render(request, "plan.html", user=user, plan=plan, source=source, items=items,
+                      decision_filter=decision, decisions=pl.DECISIONS, accounts=accounts)
 
     # ------------------------------------------------------------ audit log
     @app.get("/audit", response_class=HTMLResponse)
