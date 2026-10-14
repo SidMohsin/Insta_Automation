@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Connected Instagram accounts</h1>
+{% if rows %}
+<div style="overflow-x:auto"><table>
+<tr><th>Account</th><th>Client / brand</th><th>Assigned to</th><th>Status</th><th>Latest test result</th><th></th></tr>
+{% for a, r, run in rows %}{% include "_account_row.html" %}{% endfor %}
+</table></div>
+{% else %}
+<p class="muted">No accounts yet. <a href="/clients">Create a client and brand</a>, then <a href="/connect/meta">connect Instagram</a>.</p>
+{% endif %}
+</div>
+{% if connections %}
+<div class="card"><h2>Your Meta connections</h2>
+<table><tr><th>Facebook user</th><th>Status</th><th>Token expires</th><th></th></tr>
+{% for c in connections %}<tr>
+<td>{{ c.fb_user_name or c.fb_user_id }}</td>
+<td><span class="pill {{ c.status }}">{{ c.status.replace('_', ' ') }}</span>{% if c.last_error %}<div class="small err">{{ c.last_error }}</div>{% endif %}</td>
+<td class="small">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}</td>
+<td><a href="/connections/{{ c.id }}">Accounts</a> &middot; <a href="/connect/meta">Reconnect</a></td>
+</tr>{% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

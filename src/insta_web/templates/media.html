@@ -1,0 +1,47 @@
+{% extends "base.html" %}{% block content %}
+{% set run = runs[0] if runs else none %}
+<div class="card">
+<h1>@{{ a.ig_username or a.ig_user_id }} &middot; media</h1>
+<p class="small muted">{{ a.client.name }} / {{ a.brand.name }} &middot; status <span class="pill {{ a.status }}">{{ a.status.replace('_', ' ') }}</span></p>
+<p>{{ totals.media }} media stored ({{ totals.available }} currently listed by Instagram) &middot; {{ totals.snapshots }} metric observations stored.</p>
+<form method="post" action="/accounts/{{ a.id }}/ingest"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button class="btn">Run media ingestion</button>
+<span class="small muted">Lists all media (up to {{ max_media }}), then fetches lifetime insights for each. Large accounts can take a while.</span>
+</form>
+<div style="margin-top:12px">{% include "_run_summary.html" %}</div>
+{% if errors %}<details style="margin-top:8px"><summary class="small">Errors in the last run ({{ errors|length }})</summary>
+<ul class="small">{% for e in errors %}<li>{{ e.stage }} &middot; {{ e.kind }}{% if e.code %} ({{ e.code }}){% endif %}: {{ e.message }}</li>{% endfor %}</ul></details>{% endif %}
+</div>
+
+<div class="card"><h2>Media</h2>
+{% if views %}
+<div style="overflow-x:auto"><table>
+<tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th></tr>
+{% for v in views %}{% set x = v.media %}
+<tr>
+<td class="small">{{ x.published_at.strftime('%Y-%m-%d %H:%M') if x.published_at else "unknown" }}
+<div class="muted">{{ x.ig_media_id }}</div>
+{% if x.permalink %}<a href="{{ x.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}
+{% if not x.is_available %}<div class="err">no longer listed</div>{% endif %}</td>
+<td class="small">{{ x.media_product_type or "?" }}<div class="muted">{{ x.media_type or "" }}</div></td>
+<td class="small">{% if v.metrics %}<div class="metrics">
+{% for name, s in v.metrics.items() %}<span>{{ name }}: {% if s.status == 'ok' %}<strong>{{ s.value | metric }}</strong>{% else %}<span class="muted" title="{{ s.detail or '' }}">{{ s.status }}</span>{% endif %}</span>{% endfor %}
+</div>{% else %}<span class="muted">No observations yet</span>{% endif %}</td>
+<td class="small muted">{{ v.captured_at.strftime('%Y-%m-%d %H:%M') if v.captured_at else "" }}</td>
+</tr>
+{% endfor %}
+</table></div>
+{% if totals.media > views|length %}<p class="small muted">Showing the newest {{ views|length }} of {{ totals.media }}.</p>{% endif %}
+{% else %}<p class="muted">No media stored yet. Run media ingestion.</p>{% endif %}
+</div>
+
+{% if runs %}<div class="card"><h2>Recent runs</h2>
+<table><tr><th>Started (UTC)</th><th>Status</th><th>Listed / new</th><th>Processed</th><th>Values ok / missing / unsupported / error</th><th>Scan</th></tr>
+{% for r in runs %}<tr class="small">
+<td>{{ r.started_at.strftime('%Y-%m-%d %H:%M') }}</td><td><span class="pill run-{{ r.status }}">{{ r.status }}</span></td>
+<td>{{ r.media_discovered }} / {{ r.media_created }}</td><td>{{ r.media_processed }}{% if r.media_failed %} ({{ r.media_failed }} failed){% endif %}</td>
+<td>{{ r.snapshots_ok }} / {{ r.snapshots_missing }} / {{ r.snapshots_unsupported }} / {{ r.snapshots_error }}</td>
+<td>{{ "complete" if r.pagination_complete else ("limit" if r.limit_reached else "incomplete") }}</td>
+</tr>{% endfor %}</table></div>{% endif %}
+<p><a href="/">Back to accounts</a></p>
+{% endblock %}

@@ -3,3 +3,13 @@ google-auth>=2.30
 python-dotenv>=1.0
 pytest>=8.0
 tzdata>=2024.1
+# Web app (onboarding slice)
+fastapi>=0.115
+uvicorn>=0.30
+sqlalchemy>=2.0.36
+alembic>=1.14
+jinja2>=3.1
+python-multipart>=0.0.9
+itsdangerous>=2.2
+cryptography>=42
+httpx>=0.27

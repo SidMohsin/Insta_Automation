@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Sign in</h1>
+<p>Production sign-in (Google Workspace) is not implemented yet.</p>
+{% if settings.dev_login_enabled %}
+<p><a class="btn" href="/dev/login">Use development login</a></p>
+{% else %}
+<p class="muted">Development login is disabled. It can only be enabled on a local machine with <code>APP_ENV=development</code> and <code>DEV_LOGIN_ENABLED=1</code>.</p>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,31 @@
+<tr id="acc-{{ a.id }}">
+<td><strong>@{{ a.ig_username or a.ig_user_id }}</strong><div class="muted small">{{ a.ig_user_id }}</div></td>
+<td>{{ a.client.name }}<div class="muted small">{{ a.brand.name }}</div></td>
+<td>{{ a.assigned_user.email if a.assigned_user else "Unassigned" }}</td>
+<td>
+<span class="pill {{ a.status }}">{{ a.status.replace('_', ' ') }}</span>
+{% if a.last_error %}<div class="small err">{{ a.last_error }}</div>{% endif %}
+{% if a.status in ('needs_reauth', 'missing_permissions') %}<div><a class="small" href="/connect/meta">Reconnect Instagram</a></div>{% endif %}
+</td>
+<td class="small">
+{% if r and r.ok %}
+<div class="muted">{{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+<div>followers: {{ r.payload.followers_count if r.payload.followers_count is not none else "n/a" }} &middot; media: {{ r.payload.media_count if r.payload.media_count is not none else "n/a" }}</div>
+{% set lm = r.payload.latest_media %}
+{% if lm %}
+<div>Latest {{ lm.media_product_type or "media" }}{% if lm.permalink %} &middot; <a href="{{ lm.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}</div>
+<div class="metrics">{% for k, v in lm.metrics.items() %}<span>{{ k }}: <strong>{{ v }}</strong></span>{% endfor %}</div>
+{% if lm.missing %}<div class="muted">not returned: {{ lm.missing | join(', ') }}</div>{% endif %}
+{% else %}<div class="muted">No media found.</div>{% endif %}
+{% elif r %}
+<div class="err">Failed {{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }} ({{ r.error_kind }})</div>
+{% else %}<span class="muted">Not tested yet</span>{% endif %}
+<div style="margin-top:6px">{% include "_run_summary.html" %}</div>
+</td>
+<td>
+<form method="post" action="/accounts/{{ a.id }}/test" hx-post="/accounts/{{ a.id }}/test" hx-target="#acc-{{ a.id }}" hx-swap="outerHTML">
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">Test fetch</button>
+</form>
+<div style="margin-top:6px"><a class="small" href="/accounts/{{ a.id }}/media">Media &amp; ingestion</a></div>
+</td>
+</tr>

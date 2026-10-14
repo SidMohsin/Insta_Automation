@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Meta connection: {{ conn.fb_user_name or conn.fb_user_id }}</h1>
+<p><span class="pill {{ conn.status }}">{{ conn.status.replace('_', ' ') }}</span>
+<span class="small muted">Granted: {{ conn.granted_permissions | join(', ') or 'none' }}</span></p>
+{% if conn.missing_permissions %}
+<div class="flash error">Missing required permissions: <strong>{{ conn.missing_permissions | join(', ') }}</strong>.
+Reconnect and approve every requested permission. <a href="/connect/meta">Reconnect Instagram</a></div>
+{% endif %}
+</div>
+<div class="card"><h2>Instagram accounts this authorization can reach</h2>
+{% if not discovered %}
+<p class="muted">No Instagram Professional accounts were found. Each account must be linked to a Facebook Page you have a task on, and that Page must be selected during login.</p>
+{% elif not clients %}
+<p>Create a <a href="/clients">client and brand</a> first, then come back to this page.</p>
+{% else %}
+<form method="post" action="/connections/{{ conn.id }}/select"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<div style="overflow-x:auto"><table>
+<tr><th>Connect</th><th>Account</th><th>Facebook Page</th><th>Client / brand</th><th>Assign to</th></tr>
+{% for d in discovered %}{% set ex = existing.get(d.ig_user_id) %}
+<tr>
+<td>{% if ex and not can_view(ex.client_id) %}<span class="muted small">connected by another team</span>{% else %}<input type="checkbox" name="select_{{ d.id }}" aria-label="Connect @{{ d.ig_username }}" {% if ex %}checked{% endif %}>{% endif %}</td>
+<td><strong>@{{ d.ig_username }}</strong><div class="muted small">{{ d.ig_user_id }}</div>{% if ex and can_view(ex.client_id) %}<div class="small">already connected</div>{% endif %}</td>
+<td>{{ d.page_name }}</td>
+<td><select name="brand_{{ d.id }}"><option value="">Choose...</option>
+{% for c in clients %}<optgroup label="{{ c.name }}">{% for b in c.brands %}<option value="{{ b.id }}" {% if ex and ex.brand_id == b.id %}selected{% endif %}>{{ c.name }} / {{ b.name }}</option>{% endfor %}</optgroup>{% endfor %}
+</select></td>
+<td><select name="assignee_{{ d.id }}"><option value="">Unassigned</option>
+{% for c in clients %}<optgroup label="{{ c.name }}">{% for u in assignees[c.id] %}<option value="{{ u.id }}" {% if ex and ex.assigned_user_id == u.id %}selected{% endif %}>{{ u.email }}</option>{% endfor %}</optgroup>{% endfor %}
+</select></td>
+</tr>
+{% endfor %}
+</table></div>
+<p><button class="btn">Connect selected accounts</button></p>
+<p class="small muted">Only ticked accounts are stored. The assignee must have access to the chosen client.</p>
+</form>
+{% endif %}
+</div>
+{% endblock %}

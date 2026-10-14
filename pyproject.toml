@@ -5,6 +5,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+insta_web = ["templates/*.html", "migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
+
 [project]
 name = "insta-sync"
 version = "0.1.0"

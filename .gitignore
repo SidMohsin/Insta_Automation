@@ -24,3 +24,14 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Web app local database
+data/
+*.db
+# Database copies, backups and SQLite side files anywhere in the repo
+*.db.bak*
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3

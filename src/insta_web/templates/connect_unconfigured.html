@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block content %}
+<div class="card"><h1>Instagram connection is not configured</h1>
+<p>The server is missing these settings in <code>.env</code> (values are never shown here):</p>
+<ul>{% for p in problems %}<li><code>{{ p }}</code></li>{% endfor %}</ul>
+<p class="muted">See <code>docs/WEB_APP_SETUP.md</code> for how to add them.</p>
+</div>
+{% endblock %}
