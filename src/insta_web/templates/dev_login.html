@@ -1,20 +1,24 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Development login</h1>
-<p class="muted">Local testing only. Picks or creates a user with the chosen role. This is not authentication.</p>
-<form method="post" action="/dev/login" class="grid">
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Development login · Instagram Reporting{% endblock %}
+{% block content %}
+<h1>Development login</h1>
+<p class="auth-sub muted">Local testing only. Picks or creates a user with the chosen role. This is not authentication.</p>
+<div class="panel"><div class="panel-body">
+<form method="post" action="/dev/login" class="stack">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
-<label>Email<br><input name="email" type="email" required placeholder="you@example.com"></label>
-<label>Name<br><input name="name" placeholder="optional"></label>
-<label>Role (new users only)<br><select name="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></label>
-<div><br><button class="btn">Sign in</button></div>
+<div class="field"><label for="dl-email">Email</label><input id="dl-email" name="email" type="email" required placeholder="you@example.com"></div>
+<div class="field"><label for="dl-name">Name</label><input id="dl-name" name="name" placeholder="optional"></div>
+<div class="field"><label for="dl-role">Role (new users only)</label><select id="dl-role" name="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></div>
+<button class="btn">Sign in</button>
 </form>
+</div></div>
 {% if users %}
-<h2 style="margin-top:18px">Existing users</h2>
-<table><tr><th>Email</th><th>Role</th><th></th></tr>
-{% for u in users %}<tr><td>{{ u.email }}</td><td>{{ u.role }}</td><td>
-<form method="post" action="/dev/login" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="email" value="{{ u.email }}"><button class="btn secondary">Sign in as</button></form>
+<div class="section-head" style="margin:24px 0 10px"><h2 class="section-title">Existing users</h2></div>
+<div class="table-wrap"><table>
+<tbody>
+{% for u in users %}<tr><td><span class="small">{{ u.email }}</span><span class="sub">{{ u.role }}</span></td><td class="actions">
+<form method="post" action="/dev/login" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="email" value="{{ u.email }}"><button class="btn secondary sm">Sign in as</button></form>
 </td></tr>{% endfor %}
-</table>
+</tbody></table></div>
 {% endif %}
-</div>
 {% endblock %}

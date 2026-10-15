@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
@@ -33,9 +34,10 @@ from .sheet_inspect import SheetsReader
 from .sheet_writer import SheetsWriter
 from .google_oidc import GoogleOAuth
 from .db import as_utc, make_engine, make_session_factory, utcnow
-from .meta_connector import GraphClient, MetaOAuth, build_login_url
+from .meta_connector import (GraphFactories, InstagramOAuth, MetaOAuth, build_instagram_login_url,
+                             build_login_url, default_graph_factories)
 from .security import CryptoError, TokenCipher, install_log_redaction, redact
-from .settings import REQUIRED_META_PERMISSIONS, Settings, load_settings
+from .settings import REQUIRED_INSTAGRAM_PERMISSIONS, REQUIRED_META_PERMISSIONS, Settings, load_settings
 
 log = logging.getLogger("insta_web")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -100,7 +102,7 @@ class CsrfError(Exception):
 
 def create_app(settings: Settings | None = None, *, session_factory=None,
                graph_factory=None, oauth=None, google_oauth=None, sheets_reader_factory=None,
-               sheets_writer_factory=None) -> FastAPI:
+               sheets_writer_factory=None, instagram_oauth=None, instagram_graph_factory=None) -> FastAPI:
     settings = settings or load_settings()
     install_log_redaction()
     if session_factory is None:
@@ -111,6 +113,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                        session_cookie="ir_session", same_site="lax",
                        https_only=not settings.is_development, max_age=8 * 3600)
     app.state.settings = settings
+    app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
     @app.middleware("http")
     async def canonical_local_host(request: Request, call_next):
@@ -121,9 +124,12 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                 return RedirectResponse(target, status_code=307)
         return await call_next(request)
 
-    app.state.graph_factory = graph_factory or (
-        lambda token: GraphClient(token, settings.graph_version))
+    # One factory per connection provider; calling it directly is the Facebook Login client.
+    defaults = default_graph_factories(settings)
+    app.state.graph_factory = GraphFactories(graph_factory or defaults.facebook,
+                                             instagram_graph_factory or graph_factory or defaults.instagram)
     app.state.oauth = oauth or MetaOAuth(settings)
+    app.state.instagram_oauth = instagram_oauth or InstagramOAuth(settings)
     app.state.google_oauth = google_oauth or GoogleOAuth(settings)
     # Read-only Sheets access (spreadsheets.readonly scope) for Phase 5/6.
     app.state.sheets_reader_factory = sheets_reader_factory or (
@@ -179,10 +185,22 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     async def _login_required(request, exc):
         return RedirectResponse("/login", status_code=303)
 
+    def _session_user(request):
+        """Signed-in, active user for page chrome on error pages (None otherwise)."""
+        uid = request.session.get("user_id")
+        if not uid:
+            return None
+        with session_factory() as db:
+            user = db.get(m.User, uid)
+            if user is None or not user.is_active:
+                return None
+            db.expunge(user)
+            return user
+
     @app.exception_handler(svc.AccessDenied)
     async def _denied(request, exc):
-        return render(request, "error.html", status_code=404,
-                      title="Not found", message="This item does not exist or you do not have access to it.")
+        return render(request, "error.html", status_code=404, user=_session_user(request),
+                      title="Not found", message="This item does not exist or you do not have access to it. If you need it, ask an admin or your studio manager to give you access to the client it belongs to.")
 
     @app.exception_handler(CsrfError)
     async def _csrf(request, exc):
@@ -281,17 +299,19 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         cycle = wk.latest_cycles(db, 1)
         return render(request, "dashboard.html", user=user, rows=rows, connections=connections,
                       expiry=expiry, cycle=cycle[0] if cycle and svc.is_admin(user) else None,
-                      can_toggle=svc.can_manage_clients(user))
+                      can_toggle=svc.can_manage_clients(user),
+                      has_clients=bool(svc.visible_clients(db, user)))
 
     # ------------------------------------------------------------ clients & brands
     @app.get("/clients", response_class=HTMLResponse)
     def clients_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
-        users = list(db.scalars(select(m.User).order_by(m.User.email))) if svc.is_admin(user) else []
-        members = {}
-        for c in svc.visible_clients(db, user):
-            members[c.id] = svc.users_with_client_access(db, c.id)
-        return render(request, "clients.html", user=user, clients=svc.visible_clients(db, user),
-                      members=members, all_users=users, can_manage=svc.can_manage_clients(user))
+        clients = svc.visible_clients(db, user)
+        members = {c.id: svc.client_members(db, c.id) for c in clients}
+        removable = {c.id: {u.id for u in members[c.id] if svc.can_manage_membership(db, user, c.id, u)}
+                     for c in clients}
+        return render(request, "clients.html", user=user, clients=clients, members=members,
+                      removable=removable, all_users=svc.assignable_users(db, user),
+                      can_manage=svc.can_manage_clients(user))
 
     @app.post("/clients", dependencies=[Depends(check_csrf)])
     def create_client(request: Request, name: str = Form(...), timezone: str = Form(m.DEFAULT_CLIENT_TZ),
@@ -343,20 +363,135 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     @app.post("/clients/{client_id}/members", dependencies=[Depends(check_csrf)])
     def add_member(request: Request, client_id: int, user_id: int = Form(...),
                    user=Depends(current_user), db=Depends(get_db)):
-        if not svc.is_admin(user):
-            raise svc.AccessDenied("membership")
         svc.require_client(db, user, client_id)
-        if db.get(m.User, user_id) is None:
-            raise svc.AccessDenied("user")
+        target = db.get(m.User, user_id)
+        if target is None or not svc.can_manage_membership(db, user, client_id, target):
+            raise svc.AccessDenied("membership")
+        if not target.is_active:
+            flash(request, "error", f"{target.email} is deactivated. Reactivate the user first.")
+            return RedirectResponse("/clients", status_code=303)
         exists = db.scalar(select(m.ClientMembership).where(m.ClientMembership.user_id == user_id,
                                                             m.ClientMembership.client_id == client_id))
-        if not exists:
+        if not exists and target.role != "ADMIN":
             db.add(m.ClientMembership(user_id=user_id, client_id=client_id))
             db.commit()
             audit.record(db, "membership.add", actor=user, entity_type="user", entity_id=user_id,
                          client_id=client_id)
         flash(request, "ok", "Member added.")
         return RedirectResponse("/clients", status_code=303)
+
+    @app.post("/clients/{client_id}/members/{user_id}/remove", dependencies=[Depends(check_csrf)])
+    def remove_member(request: Request, client_id: int, user_id: int,
+                      user=Depends(current_user), db=Depends(get_db)):
+        client = svc.require_client(db, user, client_id)
+        target = db.get(m.User, user_id)
+        if target is None or not svc.can_manage_membership(db, user, client_id, target):
+            raise svc.AccessDenied("membership")
+        ms = db.scalar(select(m.ClientMembership).where(m.ClientMembership.user_id == user_id,
+                                                        m.ClientMembership.client_id == client_id))
+        if ms is not None:
+            db.delete(ms)
+            # An assignee must keep access to the account's client; clear stale assignments.
+            unassigned = list(db.scalars(select(m.InstagramAccount).where(
+                m.InstagramAccount.client_id == client_id, m.InstagramAccount.assigned_user_id == user_id)))
+            for acc in unassigned:
+                acc.assigned_user_id = None
+            db.commit()
+            audit.record(db, "membership.remove", actor=user, entity_type="user", entity_id=user_id,
+                         client_id=client_id, details={"accounts_unassigned": len(unassigned)})
+        flash(request, "ok", f"Removed {target.email} from {client.name}.")
+        return RedirectResponse("/clients", status_code=303)
+
+    # ------------------------------------------------------------ users (ADMIN) and own account
+    def _require_admin(user):
+        if not svc.is_admin(user):
+            raise svc.AccessDenied("users")
+
+    @app.get("/users", response_class=HTMLResponse)
+    def users_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        _require_admin(user)
+        users = list(db.scalars(select(m.User).order_by(m.User.is_active.desc(), m.User.email)))
+        idents = {i.user_id: i for i in db.scalars(select(m.UserIdentity))}
+        memberships = {}
+        for ms, cname in db.execute(select(m.ClientMembership, m.Client.name)
+                                    .join(m.Client, m.Client.id == m.ClientMembership.client_id)
+                                    .order_by(m.Client.name)):
+            memberships.setdefault(ms.user_id, []).append(cname)
+        return render(request, "users.html", user=user, users=users, idents=idents,
+                      memberships=memberships, roles=m.ROLES)
+
+    @app.post("/users", dependencies=[Depends(check_csrf)])
+    def create_user(request: Request, email: str = Form(...), role: str = Form("CREATOR"),
+                    user=Depends(current_user), db=Depends(get_db)):
+        """Pre-provision a team member. No password or invite link: the person signs in with
+        Google using this exact email, and the first verified sign-in links the identity."""
+        _require_admin(user)
+        email = email.strip().lower()
+        domain = settings.google_workspace_domain
+        if role not in m.ROLES or email.count("@") != 1 or email.startswith("@") or email.endswith("@") \
+                or " " in email:
+            flash(request, "error", "Enter a valid email address and role.")
+            return RedirectResponse("/users", status_code=303)
+        if domain and email.rsplit("@", 1)[1] != domain:
+            flash(request, "error", f"Only @{domain} accounts can sign in; '{email}' could never log in.")
+            return RedirectResponse("/users", status_code=303)
+        if db.scalar(select(m.User).where(m.User.email == email)) is not None:
+            flash(request, "error", f"{email} already exists.")
+            return RedirectResponse("/users", status_code=303)
+        new = m.User(email=email, name=email.split("@")[0], role=role)
+        db.add(new)
+        db.commit()
+        audit.record(db, "user.create", actor=user, entity_type="user", entity_id=new.id,
+                     details={"role": role})
+        flash(request, "ok", f"Added {email} as {role}. Give them client access on the Clients page.")
+        return RedirectResponse("/users", status_code=303)
+
+    @app.post("/users/{user_id}/role", dependencies=[Depends(check_csrf)])
+    def change_role(request: Request, user_id: int, role: str = Form(...),
+                    user=Depends(current_user), db=Depends(get_db)):
+        _require_admin(user)
+        target = db.get(m.User, user_id)
+        if target is None:
+            raise svc.AccessDenied("user")
+        if role not in m.ROLES:
+            flash(request, "error", "Unknown role.")
+        elif target.id == user.id:
+            flash(request, "error", "You cannot change your own role (ask another admin).")
+        elif target.role != role:
+            old, target.role = target.role, role
+            db.commit()
+            audit.record(db, "user.set_role", actor=user, entity_type="user", entity_id=target.id,
+                         details={"from": old, "to": role})
+            flash(request, "ok", f"{target.email}: {old} -> {role}.")
+        return RedirectResponse("/users", status_code=303)
+
+    @app.post("/users/{user_id}/{action}", dependencies=[Depends(check_csrf)])
+    def set_active(request: Request, user_id: int, action: str,
+                   user=Depends(current_user), db=Depends(get_db)):
+        _require_admin(user)
+        target = db.get(m.User, user_id)
+        if action not in ("deactivate", "activate") or target is None:
+            raise svc.AccessDenied("user")
+        if target.id == user.id:
+            flash(request, "error", "You cannot deactivate your own account.")
+            return RedirectResponse("/users", status_code=303)
+        active = action == "activate"
+        if target.is_active != active:
+            target.is_active = active
+            db.commit()
+            audit.record(db, f"user.{action}", actor=user, entity_type="user", entity_id=target.id)
+        flash(request, "ok", f"{target.email} reactivated." if active
+              else f"{target.email} deactivated. Their open sessions stop working immediately.")
+        return RedirectResponse("/users", status_code=303)
+
+    @app.get("/account", response_class=HTMLResponse)
+    def account_page(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        ident = db.scalar(select(m.UserIdentity).where(m.UserIdentity.user_id == user.id))
+        assigned = list(db.scalars(select(m.InstagramAccount).where(m.InstagramAccount.assigned_user_id == user.id)
+                                   .order_by(m.InstagramAccount.ig_username)))
+        return render(request, "account.html", user=user, ident=ident, clients=svc.visible_clients(db, user),
+                      assigned=assigned, is_admin=svc.is_admin(user),
+                      can_manage=svc.can_manage_clients(user))
 
     # ------------------------------------------------------------ Meta OAuth
     def _config_problems() -> list[str]:
@@ -366,6 +501,76 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         except CryptoError as e:
             problems.append(f"TOKEN_ENCRYPTION_KEY ({e})")
         return problems
+
+    def _instagram_problems() -> list[str]:
+        problems = settings.missing_instagram_settings()
+        try:
+            cipher()
+        except CryptoError as e:
+            problems.append(f"TOKEN_ENCRYPTION_KEY ({e})")
+        return problems
+
+    @app.get("/connect", response_class=HTMLResponse)
+    def connect_choice(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        return render(request, "connect.html", user=user, has_clients=bool(svc.visible_clients(db, user)),
+                      instagram_ready=not _instagram_problems(), facebook_ready=not _config_problems())
+
+    @app.get("/connect/instagram")
+    def connect_instagram(request: Request, user=Depends(current_user), db=Depends(get_db)):
+        problems = _instagram_problems()
+        if problems:
+            return render(request, "connect_unconfigured.html", user=user, problems=problems,
+                          provider="instagram", status_code=503)
+        state = svc.create_oauth_state(db, user)
+        return RedirectResponse(build_instagram_login_url(settings, state), status_code=303)
+
+    @app.get("/auth/instagram/callback", response_class=HTMLResponse)
+    def instagram_callback(request: Request, state: str | None = None, code: str | None = None,
+                           error: str | None = None, error_reason: str | None = None,
+                           error_description: str | None = None,
+                           user=Depends(current_user), db=Depends(get_db)):
+        try:
+            svc.consume_oauth_state(db, user, state)
+        except svc.StateError as e:
+            log.warning("Instagram callback rejected: state %s", e.reason)
+            return render(request, "error.html", status_code=400, user=user, title="Login link invalid",
+                          message=f"The Instagram login could not be verified (state {e.reason}). "
+                                  "Start again from Connect Instagram.")
+        if error or not code:
+            denied = error == "access_denied" or error_reason == "user_denied"
+            audit.record(db, "instagram.connect", actor=user, outcome="cancelled" if denied else "failed",
+                         details={"error": redact(error or "no_code")})
+            return render(request, "error.html", status_code=400, user=user,
+                          title="Instagram connection cancelled" if denied else "Instagram connection failed",
+                          message=("Instagram access was not approved, so nothing was connected. Start again from "
+                                   "Connect Instagram and choose Allow for every requested permission."
+                                   if denied else redact(error_description or error or
+                                                         "Instagram returned no authorization code.")))
+        problems = _instagram_problems()
+        if problems:
+            return render(request, "connect_unconfigured.html", user=user, problems=problems,
+                          provider="instagram", status_code=503)
+        try:
+            token = app.state.instagram_oauth.exchange_code(code)
+            graph = app.state.graph_factory.for_provider(m.PROVIDER_INSTAGRAM)(token.access_token)
+            outcome = svc.complete_instagram_connection(db, cipher(), user, token, graph)
+        except svc.ConnectError as e:
+            db.rollback()
+            audit.record(db, "instagram.connect", actor=user, outcome="rejected", details={"reason": str(e)[:200]})
+            return render(request, "error.html", status_code=400, user=user,
+                          title="This Instagram account cannot be connected", message=str(e))
+        except MetaApiError as e:
+            db.rollback()
+            log.warning("Instagram connection failed: %s", e.kind)
+            audit.record(db, "instagram.connect", actor=user, outcome="failed",
+                         details={"kind": e.kind, "error_code": e.code})
+            return render(request, "error.html", status_code=502, user=user,
+                          title="Instagram connection failed", message=redact(str(e)))
+        audit.record(db, "instagram.connect", actor=user, entity_type="meta_connection",
+                     entity_id=outcome.connection.id,
+                     outcome="ok" if not outcome.missing else "missing_permissions",
+                     details={"ig_user_id": outcome.connection.fb_user_id, "missing_permissions": outcome.missing})
+        return RedirectResponse(f"/connections/{outcome.connection.id}", status_code=303)
 
     @app.get("/connect/meta")
     def connect_meta(request: Request, user=Depends(current_user), db=Depends(get_db)):
@@ -424,7 +629,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         assignees = {c.id: svc.users_with_client_access(db, c.id) for c in clients}
         return render(request, "connection.html", user=user, conn=conn, discovered=discovered,
                       existing=existing, clients=clients, assignees=assignees,
-                      required=REQUIRED_META_PERMISSIONS,
+                      required=(REQUIRED_INSTAGRAM_PERMISSIONS if conn.provider == m.PROVIDER_INSTAGRAM
+                                else REQUIRED_META_PERMISSIONS),
                       can_view=lambda cid: svc.can_access_client(db, user, cid))
 
     @app.post("/connections/{connection_id}/select", dependencies=[Depends(check_csrf)])

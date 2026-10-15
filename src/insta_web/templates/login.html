@@ -1,15 +1,19 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Sign in</h1>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Sign in · Instagram Reporting{% endblock %}
+{% block content %}
+<h1>Sign in</h1>
+<p class="auth-sub muted">Internal reporting for the studio team.</p>
+<div class="panel"><div class="panel-body stack">
 {% if settings.google_configured %}
-<p><a class="btn" href="/auth/google/start">Sign in with Google</a></p>
-<p class="small muted">Only {{ settings.google_workspace_domain }} accounts can sign in.</p>
+<a class="btn" href="/auth/google/start">Sign in with Google</a>
+<p class="small muted" style="margin:0;text-align:center">Only {{ settings.google_workspace_domain }} accounts can sign in.</p>
 {% else %}
-<p>Google sign-in is not configured on this server.</p>
+<div class="callout info" style="margin:0">{{ icon('info') }}<div>Google sign-in is not configured on this server.</div></div>
 {% endif %}
 {% if settings.dev_login_enabled %}
-<p><a class="btn secondary" href="/dev/login">Use development login</a></p>
+<a class="btn secondary" href="/dev/login">Use development login</a>
 {% elif not settings.google_configured %}
-<p class="muted">Development login is disabled. It can only be enabled on a local machine with <code>APP_ENV=development</code> and <code>DEV_LOGIN_ENABLED=1</code>.</p>
+<p class="small muted" style="margin:0">Development login is disabled. It can only be enabled on a local machine with <code>APP_ENV=development</code> and <code>DEV_LOGIN_ENABLED=1</code>.</p>
 {% endif %}
-</div>
+</div></div>
 {% endblock %}

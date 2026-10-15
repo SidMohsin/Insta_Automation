@@ -1,85 +1,114 @@
-{% extends "base.html" %}{% block content %}
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}{{ source.tab_name }} · Sheets · Instagram Reporting{% endblock %}
+{% block crumbs %}<a href="/sources">Sheets</a><span class="sep">/</span><span class="here">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</span>{% endblock %}
+{% block content %}
 {% set insp = source.inspection or {} %}
-<div class="card">
-<h1>{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</h1>
-<p class="small muted">Client: {{ source.client.name }} &middot;
-{% if source.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected (never written)</span>{% endif %}
-&middot; status <span class="pill {{ 'run-success' if source.status == 'mapped' else 'run-partial' }}">{{ source.status }}</span>
-&middot; header row {{ source.header_row or '?' }} &middot; {{ insp.data_rows or 0 }} data rows
-{% if source.inspected_at %}&middot; inspected {{ source.inspected_at.strftime('%Y-%m-%d %H:%M UTC') }}{% endif %}</p>
-{% if source.last_error %}<div class="flash error">{{ source.last_error }}</div>{% endif %}
-{% if source.status == 'drifted' %}<div class="flash error">The header row changed since the mapping was confirmed. Review the columns below and confirm again; scanning is blocked until then.</div>{% endif %}
-<form method="post" action="/sources/{{ source.id }}/inspect" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">Re-inspect sheet</button></form>
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Client: {{ source.client.name }}</div>
+    <h1 class="page-title">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</h1>
+    <p class="page-sub small">
+    {% if source.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected (never written)</span>{% endif %}
+    &nbsp;<span class="pill {{ 'run-success' if source.status == 'mapped' else 'run-partial' }}">{{ source.status }}</span>
+    &nbsp;&middot; header row {{ source.header_row or '?' }} &middot; {{ insp.data_rows or 0 }} data rows
+    {% if source.inspected_at %}&middot; inspected {{ source.inspected_at.strftime('%Y-%m-%d %H:%M UTC') }}{% endif %}</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/sources/{{ source.id }}/inspect" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">{{ icon('refresh') }}Re-inspect sheet</button></form>
+  </div>
 </div>
+{% if source.last_error %}<div class="callout error">{{ icon('alert') }}<div>{{ source.last_error }}</div></div>{% endif %}
+{% if source.status == 'drifted' %}<div class="callout error">{{ icon('alert') }}<div>The header row changed since the mapping was confirmed. Review the columns below and confirm again; scanning is blocked until then.</div></div>{% endif %}
 
-<div class="card"><h2>Column mapping</h2>
-<p class="small muted">Proposals are only suggestions. Nothing is used until you confirm. Formula columns can never receive values.
+<section class="section">
+<div class="section-head"><h2 class="section-title"><span class="muted">1</span>&nbsp; Column mapping</h2></div>
+<p class="note">Proposals are only suggestions. Nothing is used until you confirm. Formula columns can never receive values.
 A "Instagram post link" column is required.</p>
 {% if insp.columns %}
 <form method="post" action="/sources/{{ source.id }}/mapping">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
-<div style="overflow-x:auto"><table>
-<tr><th>Col</th><th>Header</th><th>Filled / formulas</th><th>Samples</th><th>Field</th></tr>
+<div class="table-wrap"><table>
+<thead><tr><th>Col</th><th>Header</th><th>Filled / formulas</th><th>Samples</th><th>Field</th></tr></thead>
+<tbody>
 {% for c in insp.columns %}{% set current = mapping.get(c.index) %}{% set chosen = current.field if current else (c.proposed_field if source.status == 'unmapped' and c.confidence >= 0.8 and not c.formula_column else 'ignore') %}
 <tr class="small">
-<td>{{ c.letter }}</td>
-<td>{{ c.header }}{% if c.formula_column %} <span class="pill run-partial">formula</span>{% endif %}
+<td class="mono">{{ c.letter }}</td>
+<td><strong>{{ c.header }}</strong>{% if c.formula_column %} <span class="pill run-partial">formula</span>{% endif %}
 {% if c.age %} <span class="pill disabled">age {{ c.age }}</span>{% endif %}</td>
-<td>{{ c.non_empty }}{% if c.formulas %} / {{ c.formulas }}{% endif %}</td>
-<td class="muted">{{ c.samples | join(' | ') }}</td>
-<td>{% if c.protected_reason %}<select name="field_{{ c.index }}" disabled aria-label="protected column"><option value="ignore">(ignore)</option></select>
-<div class="muted">protected: {{ c.protected_reason }}</div>
+<td class="num">{{ c.non_empty }}{% if c.formulas %} / {{ c.formulas }}{% endif %}</td>
+<td class="muted" style="max-width:280px">{{ c.samples | join(' | ') }}</td>
+<td style="min-width:220px">{% if c.protected_reason %}<select name="field_{{ c.index }}" disabled aria-label="protected column"><option value="ignore">(ignore)</option></select>
+<div class="muted" style="margin-top:4px">{{ icon('lock') }} protected: {{ c.protected_reason }}</div>
 {% else %}<select name="field_{{ c.index }}">
 <option value="ignore">(ignore)</option>
 {% for key, spec in fields.items() %}<option value="{{ key }}" {% if key == chosen %}selected{% endif %}>{{ spec.label }}</option>{% endfor %}
-</select>{% if c.proposed_field != 'ignore' and not current %}<div class="muted">suggested: {{ fields[c.proposed_field].label }} ({{ (c.confidence * 100) | int }}%){% if c.needs_confirmation %}, check{% endif %}</div>{% endif %}
+</select>{% if c.proposed_field != 'ignore' and not current %}<div class="muted" style="margin-top:4px">suggested: {{ fields[c.proposed_field].label }} ({{ (c.confidence * 100) | int }}%){% if c.needs_confirmation %}, check{% endif %}</div>{% endif %}
 {% if c.note %}<div class="err small">{{ c.note }}</div>{% endif %}{% endif %}</td>
-</tr>{% endfor %}</table></div>
-{% if can_manage %}<p><button class="btn">Confirm mapping</button></p>{% endif %}
+</tr>{% endfor %}</tbody></table></div>
+{% if can_manage %}<div style="margin-top:14px"><button class="btn">Confirm mapping</button></div>{% endif %}
 </form>
-{% else %}<p class="muted">No inspection data yet.</p>{% endif %}
-</div>
+{% else %}<div class="empty"><strong>No inspection data yet</strong>Re-inspect the sheet to read its header row.</div>{% endif %}
+</section>
 
-<div class="card"><h2>Link matching</h2>
-<p class="small muted">Reads the link column (read-only) and matches each link to stored Instagram posts of this client's connected accounts.</p>
-<form method="post" action="/sources/{{ source.id }}/scan" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>Scan links</button></form>
+<section class="section">
+<div class="section-head"><h2 class="section-title"><span class="muted">2</span>&nbsp; Link matching</h2>
+<div class="tools"><form method="post" action="/sources/{{ source.id }}/scan" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>{{ icon('search') }}Scan links</button></form></div></div>
+<p class="note">Reads the link column (read-only) and matches each link to stored Instagram posts of this client's connected accounts.</p>
 {% if scan %}
-<p class="small">Last scan {{ scan.started_at.strftime('%Y-%m-%d %H:%M UTC') }}: {{ scan.counts.total }} links.
+<div class="filters small" style="align-items:center;gap:6px 14px">
+<span class="muted">Last scan {{ scan.started_at.strftime('%Y-%m-%d %H:%M UTC') }} &middot; <strong class="num">{{ scan.counts.total }}</strong> links</span>
 {% for k in ['matched','other_client','ambiguous','index_incomplete','not_found','unsupported_url','external_link','not_a_url'] %}{% if scan.counts.get(k) %}
-<a href="?status={{ k }}">{{ k.replace('_', ' ') }}: {{ scan.counts[k] }}</a> &middot; {% endif %}{% endfor %}
-{% if scan.counts.duplicates %}duplicates: {{ scan.counts.duplicates }} &middot; {% endif %}
-{% if scan.counts.brand_mismatch %}brand mismatch: {{ scan.counts.brand_mismatch }} &middot; {% endif %}
-{% if status_filter %}<a href="/sources/{{ source.id }}">show all</a>{% endif %}</p>
-<div style="overflow-x:auto"><table>
-<tr><th>Row</th><th>Link</th><th>Status</th><th>Account / post</th><th>Notes</th></tr>
+<a href="?status={{ k }}" {% if status_filter == k %}style="font-weight:600;text-decoration:underline"{% endif %}>{{ k.replace('_', ' ') }}: {{ scan.counts[k] }}</a>{% endif %}{% endfor %}
+{% if scan.counts.duplicates %}<span>duplicates: {{ scan.counts.duplicates }}</span>{% endif %}
+{% if scan.counts.brand_mismatch %}<span>brand mismatch: {{ scan.counts.brand_mismatch }}</span>{% endif %}
+{% if status_filter %}<a href="/sources/{{ source.id }}">show all</a>{% endif %}</div>
+<div class="table-wrap"><table>
+<thead><tr><th>Row</th><th>Link</th><th>Status</th><th>Account / post</th><th>Notes</th></tr></thead>
+<tbody>
 {% for r in rows %}<tr class="small">
-<td>{{ r.row_number }}</td>
-<td class="muted">{{ r.raw_url[:70] }}</td>
+<td class="num">{{ r.row_number }}</td>
+<td class="muted" style="word-break:break-all;max-width:320px">{{ r.raw_url[:70] }}</td>
 <td><span class="pill {{ 'run-success' if r.status == 'matched' else 'run-partial' }}">{{ r.status.replace('_', ' ') }}</span></td>
-<td>{% if r.account_id and accounts.get(r.account_id) %}@{{ accounts[r.account_id].ig_username }}{% endif %}{% if r.shortcode %}<div class="muted">{{ r.shortcode }}</div>{% endif %}</td>
+<td>{% if r.account_id and accounts.get(r.account_id) %}@{{ accounts[r.account_id].ig_username }}{% endif %}{% if r.shortcode %}<span class="sub mono">{{ r.shortcode }}</span>{% endif %}</td>
 <td class="muted">{{ r.detail }}</td>
-</tr>{% endfor %}</table></div>
+</tr>{% endfor %}</tbody></table></div>
 {% endif %}
-</div>
-<div class="card"><h2>Dry-run preview (no writes)</h2>
-<p class="small muted">Builds a preview of which cells <em>could</em> be filled. Nothing is written to the sheet;
+</section>
+
+<section class="section">
+<div class="section-head"><h2 class="section-title"><span class="muted">3</span>&nbsp; Dry-run preview (no writes)</h2></div>
+<p class="note">Builds a preview of which cells <em>could</em> be filled. Nothing is written to the sheet;
 values come only from genuine 7-day captures, never from today's lifetime totals.</p>
-<form method="post" action="/sources/{{ source.id }}/plan-settings" class="grid">
+<div class="panel"><div class="panel-body">
+<form method="post" action="/sources/{{ source.id }}/plan-settings">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
-<div class="small" style="grid-column:1/-1"><span class="pill run-partial">provisional</span>
-These definitions are defaults pending confirmation by the team; they are not confirmed business rules.</div>
-<label class="small">"Viewers" means<br><select name="reach_metric" {% if not can_manage %}disabled{% endif %}>{% for k in reach_options %}<option value="{{ k }}" {% if plan_settings.reach_metric == k %}selected{% endif %}>Instagram {{ k }}</option>{% endfor %}</select></label>
-<label class="small">"Engagement" means<br><select name="engagement_metric" {% if not can_manage %}disabled{% endif %}>
+<div class="callout warn" style="margin-bottom:16px">{{ icon('info') }}<div><span class="pill run-partial">provisional</span>
+These definitions are defaults pending confirmation by the team; they are not confirmed business rules.</div></div>
+<div class="form-grid">
+<div class="field"><label>"Viewers" means</label><select name="reach_metric" {% if not can_manage %}disabled{% endif %}>{% for k in reach_options %}<option value="{{ k }}" {% if plan_settings.reach_metric == k %}selected{% endif %}>Instagram {{ k }}</option>{% endfor %}</select></div>
+<div class="field"><label>"Engagement" means</label><select name="engagement_metric" {% if not can_manage %}disabled{% endif %}>
 <option value="total_interactions" {% if plan_settings.engagement_metric == 'total_interactions' %}selected{% endif %}>Instagram total_interactions</option>
-<option value="sum_basic" {% if plan_settings.engagement_metric == 'sum_basic' %}selected{% endif %}>likes + comments + shares + saves</option></select></label>
-<label class="small"><input type="checkbox" name="include_late" value="1" {% if plan_settings.include_late %}checked{% endif %} {% if not can_manage %}disabled{% endif %}> Include late 7-day values (captured after 192 h)</label>
-<label class="small"><input type="checkbox" name="allow_ageless_columns" value="1" {% if plan_settings.allow_ageless_columns %}checked{% endif %} {% if not can_manage %}disabled{% endif %}> Plan destination columns whose header states no measurement age</label>
-{% if can_manage %}<div><button class="btn secondary">Save settings</button></div>{% endif %}
-</form>
-<form method="post" action="/sources/{{ source.id }}/plan" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>Build dry-run preview</button></form>
-{% if plans %}<p class="small" style="margin-top:8px">Recent previews: {% for p in plans %}<a href="/plans/{{ p.id }}">#{{ p.id }} ({{ p.created_at.strftime('%Y-%m-%d %H:%M') }}, {{ p.counts.get('propose', 0) }} proposed)</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>{% endif %}
+<option value="sum_basic" {% if plan_settings.engagement_metric == 'sum_basic' %}selected{% endif %}>likes + comments + shares + saves</option></select></div>
 </div>
-<p><a href="/sources">Back to sheets</a></p>
+<div style="display:grid;gap:10px;margin-top:16px">
+<label class="check"><input type="checkbox" name="include_late" value="1" {% if plan_settings.include_late %}checked{% endif %} {% if not can_manage %}disabled{% endif %}><span>Include late 7-day values (captured after 192 h)</span></label>
+<label class="check"><input type="checkbox" name="allow_ageless_columns" value="1" {% if plan_settings.allow_ageless_columns %}checked{% endif %} {% if not can_manage %}disabled{% endif %}><span>Plan destination columns whose header states no measurement age</span></label>
+</div>
+{% if can_manage %}<div style="margin-top:16px"><button class="btn secondary">Save settings</button></div>{% endif %}
+</form>
+<hr class="divider">
+<form method="post" action="/sources/{{ source.id }}/plan" class="form-row" style="align-items:center"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>{{ icon('eye') }}Build dry-run preview</button>
+{% if source.status != 'mapped' %}<span class="small muted">Confirm the column mapping first.</span>{% endif %}</form>
+</div></div>
+{% if plans %}
+<div class="section-head" style="margin-top:20px"><h3 class="section-title" style="font-size:13.5px">Recent previews</h3></div>
+<div class="table-wrap"><table>
+<thead><tr><th>Preview</th><th>Built (UTC)</th><th>Proposed cells</th></tr></thead>
+<tbody>{% for p in plans %}<tr class="small"><td><a href="/plans/{{ p.id }}">Preview #{{ p.id }}</a></td>
+<td class="num muted">{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="num">{{ p.counts.get('propose', 0) }}</td></tr>{% endfor %}</tbody></table></div>
+{% endif %}
+</section>
+<p><a href="/sources">{{ icon('back') }} Back to sheets</a></p>
 {% endblock %}

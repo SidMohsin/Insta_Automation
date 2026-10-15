@@ -1,7 +1,7 @@
 {% if run %}
-<div class="small">Last ingestion: <span class="pill run-{{ run.status }}">{{ run.status }}</span>
-<span class="muted">{{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}</span></div>
-<div class="small muted">{{ run.media_discovered }} media listed ({{ run.media_created }} new) &middot; {{ run.media_processed }} processed &middot;
+<div class="small">Last ingestion <span class="pill run-{{ run.status }}">{{ run.status }}</span>
+<span class="muted nowrap">{{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}</span></div>
+<div class="small muted" style="margin-top:3px">{{ run.media_discovered }} media listed ({{ run.media_created }} new) &middot; {{ run.media_processed }} processed &middot;
 {{ run.snapshots_ok }} values{% if run.snapshots_missing %} &middot; {{ run.snapshots_missing }} missing{% endif %}{% if run.snapshots_unsupported %} &middot; {{ run.snapshots_unsupported }} unsupported{% endif %}{% if run.snapshots_error %} &middot; {{ run.snapshots_error }} errors{% endif %}
 &middot; scan {{ "complete" if run.pagination_complete else ("stopped at limit" if run.limit_reached else "incomplete") }}</div>
 {% if run.error_summary %}<div class="small err">{{ run.error_summary }}</div>{% endif %}

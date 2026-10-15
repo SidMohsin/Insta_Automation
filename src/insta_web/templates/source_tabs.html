@@ -1,18 +1,32 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Access OK: {{ meta.title }}</h1>
-<p class="small muted">Client: {{ client.name }}. Choose the tab that lists the posts (it is read only).</p>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Choose a tab · Instagram Reporting{% endblock %}
+{% block crumbs %}<a href="/sources">Sheets</a><span class="sep">/</span><span class="here">Choose a tab</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">{{ icon('check') }} Access OK</div>
+    <h1 class="page-title">Access OK: {{ meta.title }}</h1>
+    <p class="page-sub">Client: {{ client.name }}. Choose the tab that lists the posts (it is read only).</p>
+  </div>
+</div>
 <form method="post" action="/sources">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
 <input type="hidden" name="client_id" value="{{ client.id }}">
 <input type="hidden" name="spreadsheet_id" value="{{ spreadsheet_id }}">
 <input type="hidden" name="title" value="{{ meta.title }}">
-<table><tr><th></th><th>Tab</th><th>Rows</th><th>Columns</th></tr>
+<section class="section">
+<div class="table-wrap"><table>
+<thead><tr><th style="width:48px"><span class="sr-only">Select</span></th><th>Tab</th><th>Rows</th><th>Columns</th></tr></thead>
+<tbody>
 {% for t in meta.tabs %}<tr>
 <td><input type="radio" name="tab" value="{{ t.title }}" required aria-label="{{ t.title }}"></td>
-<td>{{ t.title }}</td><td class="small">{{ t.rows }}</td><td class="small">{{ t.cols }}</td></tr>{% endfor %}
-</table>
-<p><label><input type="checkbox" name="is_test_copy" value="1"> This spreadsheet is a <strong>test copy</strong>
-(may receive writes later, after a reviewed preview). Leave unchecked for client/production sheets.</label></p>
-<p><button class="btn">Connect and inspect</button> <a href="/sources">Cancel</a></p>
-</form></div>
+<td>{{ t.title }}</td><td class="small num">{{ t.rows }}</td><td class="small num">{{ t.cols }}</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+<div class="panel"><div class="panel-body">
+<label class="check"><input type="checkbox" name="is_test_copy" value="1"><span>This spreadsheet is a <strong>test copy</strong>
+(may receive writes later, after a reviewed preview). Leave unchecked for client/production sheets.</span></label>
+</div></div>
+<div class="form-row" style="margin-top:16px;align-items:center"><button class="btn">Connect and inspect</button> <a class="btn secondary" href="/sources">Cancel</a></div>
+</form>
 {% endblock %}

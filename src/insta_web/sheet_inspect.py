@@ -139,8 +139,24 @@ def detect_age(header) -> str | None:
     return None
 
 
+# Test-only columns refreshed by the hourly test sync (hourly_test.py); never mappable.
+# Lifetime = cumulative totals at the latest capture. "Change since previous capture" = difference
+# between two lifetime captures (NOT activity during the last hour; Meta data can lag up to 48 h).
+HOURLY_TEST_HEADERS = {
+    "lifetime views (latest)": "views",
+    "lifetime reach (latest, estimated)": "reach",
+    "lifetime interactions (latest)": "total_interactions",
+    "lifetime captured at (utc)": "captured_at",
+    "views change since previous capture": "views_change",
+    "interactions change since previous capture": "interactions_change",
+    "previous capture at (utc)": "previous_captured_at",
+}
+
+
 def manual_metric_reason(header) -> str | None:
     h = normalize_header(header)
+    if h in HOURLY_TEST_HEADERS:
+        return "hourly test column: written only by the hourly test sync (lifetime values and changes)"
     if _MANUAL_METRIC.search(h):
         return "manual metric (not available from the Instagram API): never filled by the tool"
     return None

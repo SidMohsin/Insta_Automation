@@ -15,6 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_URL = f"sqlite:///{(PROJECT_ROOT / 'data' / 'app.db').as_posix()}"
 DEFAULT_REDIRECT_URI = "http://localhost:8000/auth/meta/callback"
 DEFAULT_GOOGLE_REDIRECT_URI = "http://localhost:8000/auth/google/callback"
+DEFAULT_INSTAGRAM_REDIRECT_URI = "http://localhost:8000/auth/instagram/callback"
 
 # Facebook Login permissions proven live with insights in this project.
 REQUIRED_META_PERMISSIONS = (
@@ -22,6 +23,12 @@ REQUIRED_META_PERMISSIONS = (
     "instagram_manage_insights",
     "pages_show_list",
     "pages_read_engagement",
+)
+
+# Instagram API with Instagram Login (graph.instagram.com): media list + media insights.
+REQUIRED_INSTAGRAM_PERMISSIONS = (
+    "instagram_business_basic",
+    "instagram_business_manage_insights",
 )
 
 
@@ -50,6 +57,22 @@ class Settings:
     google_client_secret: str = field(default="", repr=False)
     google_workspace_domain: str = ""
     google_redirect_uri: str = DEFAULT_GOOGLE_REDIRECT_URI
+    # Instagram Login: the *Instagram* app ID/secret shown under Instagram > API setup with
+    # Instagram login in the Meta App Dashboard (not the Meta app ID). Optional.
+    instagram_app_id: str = ""
+    instagram_app_secret: str = field(default="", repr=False)
+    instagram_redirect_uri: str = DEFAULT_INSTAGRAM_REDIRECT_URI
+    # TEST ONLY: the single spreadsheet whose 'Hourly ...' columns the worker refreshes every
+    # hour with the latest lifetime values. Empty = feature off. Never touches 7-day columns.
+    hourly_test_sheet_id: str = ""
+
+    @property
+    def instagram_login_configured(self) -> bool:
+        return bool(self.instagram_app_id and self.instagram_app_secret)
+
+    def missing_instagram_settings(self) -> list[str]:
+        return [n for n, v in (("INSTAGRAM_APP_ID", self.instagram_app_id),
+                               ("INSTAGRAM_APP_SECRET", self.instagram_app_secret)) if not v]
 
     @property
     def google_configured(self) -> bool:
@@ -131,8 +154,16 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
         elif not explicit_redirect.lower().startswith("https://"):
             problems.append("GOOGLE_REDIRECT_URI must use https:// outside development.")
 
+    instagram_redirect = os.environ.get("INSTAGRAM_REDIRECT_URI", "").strip() or DEFAULT_INSTAGRAM_REDIRECT_URI
+    if app_env != "development" and os.environ.get("INSTAGRAM_APP_ID", "").strip()             and not instagram_redirect.lower().startswith("https://"):
+        problems.append("INSTAGRAM_REDIRECT_URI must use https:// outside development.")
+
     settings = Settings(
         **google,
+        instagram_app_id=os.environ.get("INSTAGRAM_APP_ID", "").strip(),
+        instagram_app_secret=os.environ.get("INSTAGRAM_APP_SECRET", "").strip(),
+        instagram_redirect_uri=instagram_redirect,
+        hourly_test_sheet_id=os.environ.get("HOURLY_TEST_SHEET_ID", "").strip(),
         app_env=app_env,
         dev_login_enabled=dev_login,
         database_url=os.environ.get("DATABASE_URL", "").strip() or DEFAULT_DB_URL,

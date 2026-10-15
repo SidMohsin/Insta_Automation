@@ -1,32 +1,80 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Connected Instagram accounts</h1>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Accounts · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Accounts</span>{% endblock %}
+{% block content %}
+{% set n_active = rows | selectattr('0.status', 'equalto', 'active') | selectattr('0.enabled') | list | length %}
+{% set n_disabled = rows | rejectattr('0.enabled') | list | length %}
+{% set n_attention = rows | selectattr('0.enabled') | rejectattr('0.status', 'equalto', 'active') | list | length %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Workspace</div>
+    <h1 class="page-title">Connected Instagram accounts</h1>
+    <p class="page-sub">Accounts you can access, their connection status, the latest test fetch and the most recent ingestion.</p>
+  </div>
+  {% if has_clients %}<div class="actions"><a class="btn accent" href="/connect">{{ icon('link') }}Connect Instagram</a></div>{% endif %}
+</div>
+
 {% if rows %}
-<div style="overflow-x:auto"><table>
-<tr><th>Account</th><th>Client / brand</th><th>Assigned to</th><th>Status</th><th>Latest test result</th><th></th></tr>
-{% for a, r, run in rows %}{% include "_account_row.html" %}{% endfor %}
-</table></div>
+<div class="stats">
+  <div class="stat"><div class="label">Accounts</div><div class="value">{{ rows | length }}</div><div class="hint">visible to you</div></div>
+  <div class="stat"><div class="label">Active</div><div class="value">{{ n_active }}</div><div class="hint">syncing normally</div></div>
+  <div class="stat"><div class="label">Need attention</div><div class="value{{ ' warn' if n_attention else '' }}">{{ n_attention }}</div><div class="hint">reconnect or permissions</div></div>
+  <div class="stat"><div class="label">Disabled</div><div class="value">{{ n_disabled }}</div><div class="hint">skipped by the worker</div></div>
+</div>
+
+<section class="section">
+  <div class="table-wrap stack-sm"><table>
+  <thead><tr><th>Account</th><th>Client / brand</th><th>Assigned to</th><th>Status</th><th>Latest test result</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for a, r, run in rows %}{% include "_account_row.html" %}{% endfor %}
+  </tbody>
+  </table></div>
+</section>
 {% else %}
-<p class="muted">No accounts yet. <a href="/clients">Create a client and brand</a>, then <a href="/connect/meta">connect Instagram</a>.</p>
+{% if not has_clients %}
+<div class="empty"><strong>You don't have access to any clients yet</strong>
+Ask an admin{% if user.role == 'CREATOR' %} or your studio manager{% endif %} to add you to a client. Your role and access are shown on
+<a href="/account">your account page</a>.</div>
+{% elif can_toggle %}
+<div class="empty"><strong>No accounts yet</strong>
+<a href="/clients">Create a client and brand</a>, then <a href="/connect">connect Instagram</a>.</div>
+{% else %}
+<div class="empty"><strong>No accounts yet</strong>
+None of your clients has an Instagram account connected. <a href="/connect">Connect Instagram</a> for an account you manage.</div>
 {% endif %}
-</div>
+{% endif %}
+
 {% if connections %}
-<div class="card"><h2>Your Meta connections</h2>
-<table><tr><th>Facebook user</th><th>Status</th><th>Token expires</th><th></th></tr>
-{% for c in connections %}{% set ex = expiry[c.id] %}<tr>
-<td>{{ c.fb_user_name or c.fb_user_id }}</td>
-<td><span class="pill {{ c.status }}">{{ c.status.replace('_', ' ') }}</span>{% if c.last_error %}<div class="small err">{{ c.last_error }}</div>{% endif %}</td>
-<td class="small">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}
-{% if ex.state == 'expired' %}<div class="err">Expired. Reconnect to resume syncing.</div>
-{% elif ex.state == 'expiring' %}<div class="err">Expires in {{ ex.days }} day(s). Reconnect before then; Meta tokens cannot be renewed automatically.</div>{% endif %}</td>
-<td><a href="/connections/{{ c.id }}">Accounts</a> &middot; <a href="/connect/meta">Reconnect</a></td>
-</tr>{% endfor %}
-</table></div>
+<section class="section">
+  <div class="section-head"><h2 class="section-title">Your Instagram connections</h2>
+  <span class="meta">Logins you completed. Instagram Login access renews automatically; Facebook Login access lasts about 60 days and is renewed by reconnecting.</span></div>
+  <div class="table-wrap"><table>
+  <thead><tr><th>Connection</th><th>Status</th><th>Token expires</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for c in connections %}{% set ex = expiry[c.id] %}<tr>
+  <td><strong>{{ c.fb_user_name or c.fb_user_id }}</strong><span class="sub">{{ 'Instagram Login' if c.provider == 'instagram' else 'Facebook Login' }}</span></td>
+  <td><span class="pill {{ c.status }}">{{ c.status.replace('_', ' ') }}</span>{% if c.last_error %}<div class="small err" style="margin-top:4px">{{ c.last_error }}</div>{% endif %}</td>
+  <td class="small"><span class="num">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}</span>
+  {% if ex.state == 'expired' %}<div class="err">Expired. Reconnect to resume syncing.</div>
+  {% elif ex.state == 'expiring' and c.provider == 'instagram' %}<div class="muted">Renewed automatically by the hourly worker before it expires.</div>
+  {% elif ex.state == 'expiring' %}<div class="err">Expires in {{ ex.days }} day(s). Reconnect before then; Meta tokens cannot be renewed automatically.</div>{% endif %}</td>
+  <td class="actions small"><a href="/connections/{{ c.id }}">Accounts</a> &nbsp;&middot;&nbsp; <a href="{{ '/connect/instagram' if c.provider == 'instagram' else '/connect/meta' }}">Reconnect</a></td>
+  </tr>{% endfor %}
+  </tbody>
+  </table></div>
+</section>
 {% endif %}
+
 {% if cycle %}
-<div class="card"><h2>Worker</h2>
-<p class="small">Last cycle {{ cycle.started_at.strftime('%Y-%m-%d %H:%M UTC') }}: <span class="pill run-{{ 'success' if cycle.status == 'completed' else 'partial' }}">{{ cycle.status }}</span>
-&middot; {{ cycle.accounts_processed }} processed, {{ cycle.accounts_skipped }} skipped, {{ cycle.accounts_failed }} failed.
-<a href="/audit">Details</a></p>
-</div>
+<section class="section">
+  <div class="section-head"><h2 class="section-title">Worker</h2><span class="meta">Hourly background sync</span>
+  <div class="tools"><a class="small" href="/audit">Cycle history</a></div></div>
+  <div class="panel"><div class="panel-body small">
+  Last cycle <span class="num">{{ cycle.started_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+  <span class="pill run-{{ 'success' if cycle.status == 'completed' else 'partial' }}">{{ cycle.status }}</span>
+  <span class="muted">&middot; {{ cycle.accounts_processed }} processed, {{ cycle.accounts_skipped }} skipped, {{ cycle.accounts_failed }} failed.</span>
+  <a href="/audit">Details</a>
+  </div></div>
+</section>
 {% endif %}
 {% endblock %}

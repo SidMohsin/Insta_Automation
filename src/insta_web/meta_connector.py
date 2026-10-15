@@ -1,4 +1,5 @@
-"""Facebook Login (for Business) OAuth + discovery, built on the existing MetaClient.
+"""Meta OAuth + discovery for both connection types, built on the existing MetaClient:
+Facebook Login (graph.facebook.com, via a Facebook Page) and Instagram Login (graph.instagram.com).
 
 Authenticated Graph calls go through insta_sync.meta_client.MetaClient (token in
 the Authorization header, never in the URL). The code-for-token exchange is the
@@ -14,7 +15,7 @@ import requests
 from insta_sync.errors import MetaApiError
 from insta_sync.meta_client import MetaClient, classify_error
 
-from .settings import REQUIRED_META_PERMISSIONS, Settings
+from .settings import REQUIRED_INSTAGRAM_PERMISSIONS, REQUIRED_META_PERMISSIONS, Settings
 
 
 @dataclass(frozen=True)
@@ -131,3 +132,150 @@ class MetaOAuth:
             "client_secret": self.settings.meta_app_secret,
             "fb_exchange_token": short.access_token,
         })
+
+
+# ------------------------------------------------------------------ Instagram API with Instagram Login
+# No Facebook Page is needed: the Instagram professional account owner signs in on instagram.com.
+# Endpoints and parameters per Meta's "Business Login for Instagram" documentation.
+IG_AUTHORIZE_URL = "https://www.instagram.com/oauth/authorize"
+IG_SHORT_TOKEN_URL = "https://api.instagram.com/oauth/access_token"
+IG_GRAPH = "https://graph.instagram.com"
+PROFESSIONAL_ACCOUNT_TYPES = ("BUSINESS", "MEDIA_CREATOR", "CREATOR")
+
+
+@dataclass(frozen=True)
+class InstagramTokenResult:
+    access_token: str
+    expires_at: datetime | None
+    user_id: str = ""
+    permissions: tuple = ()
+
+    def __repr__(self):
+        return (f"InstagramTokenResult(access_token=[REDACTED], expires_at={self.expires_at}, "
+                f"user_id={self.user_id}, permissions={self.permissions})")
+
+
+def build_instagram_login_url(settings: Settings, state: str) -> str:
+    params = {
+        "client_id": settings.instagram_app_id,
+        "redirect_uri": settings.instagram_redirect_uri,
+        "response_type": "code",
+        "scope": ",".join(REQUIRED_INSTAGRAM_PERMISSIONS),
+        "state": state,
+    }
+    return f"{IG_AUTHORIZE_URL}?{urlencode(params)}"
+
+
+def missing_instagram_permissions(granted) -> list[str]:
+    return [p for p in REQUIRED_INSTAGRAM_PERMISSIONS if p not in set(granted)]
+
+
+def _permissions(value) -> tuple:
+    if isinstance(value, str):
+        return tuple(sorted(p.strip() for p in value.split(",") if p.strip()))
+    return tuple(sorted(str(p) for p in (value or [])))
+
+
+class InstagramGraphClient(MetaClient):
+    """MetaClient against graph.instagram.com (Instagram User access token). Media listing,
+    media insights and account fields use the same paths as the Facebook Login client."""
+
+    def __init__(self, token: str, version: str = "v23.0", **kw):
+        super().__init__(token, version, **kw)
+        self.base = f"{IG_GRAPH}/{version}"
+
+    def me(self) -> dict:
+        body = self._get("me", {"fields": "user_id,username,account_type,name"})
+        # Documented responses are either the object itself or wrapped in data[0].
+        if isinstance(body.get("data"), list) and body["data"]:
+            return body["data"][0]
+        return body
+
+
+class InstagramOAuth:
+    """Code exchange, long-lived exchange and refresh for Instagram Login. Error messages
+    are built from Meta's error body only, never from the URL (which can carry the secret)."""
+
+    def __init__(self, settings: Settings, session=None, timeout: float = 30):
+        self.settings = settings
+        self._s = session or requests.Session()
+        self._timeout = timeout
+
+    def _call(self, method: str, url: str, **kw) -> dict:
+        try:
+            r = self._s.request(method, url, timeout=self._timeout, **kw)
+        except requests.RequestException as e:
+            raise MetaApiError(f"Network error during Instagram token request ({type(e).__name__})",
+                               kind="network") from None
+        try:
+            body = r.json()
+        except ValueError:
+            raise MetaApiError(f"Non-JSON Instagram token response (HTTP {r.status_code})",
+                               status=r.status_code) from None
+        if r.status_code >= 400 or "error" in body or "error_type" in body:
+            err = body.get("error") if isinstance(body.get("error"), dict) else {}
+            msg = err.get("message") or body.get("error_message") or "unknown error"
+            code = err.get("code", body.get("code"))
+            raise MetaApiError(f"Instagram token request failed: {msg}", code=code,
+                               subcode=err.get("error_subcode"),
+                               kind=classify_error(r.status_code, err or {"code": code}), status=r.status_code)
+        return body
+
+    @staticmethod
+    def _expiry(body) -> datetime | None:
+        exp = body.get("expires_in")
+        return (datetime.now(timezone.utc) + timedelta(seconds=int(exp))) if exp else None
+
+    def exchange_code(self, code: str) -> InstagramTokenResult:
+        body = self._call("POST", IG_SHORT_TOKEN_URL, data={
+            "client_id": self.settings.instagram_app_id,
+            "client_secret": self.settings.instagram_app_secret,
+            "grant_type": "authorization_code",
+            "redirect_uri": self.settings.instagram_redirect_uri,
+            "code": code,
+        })
+        short = body["data"][0] if isinstance(body.get("data"), list) and body["data"] else body
+        if not short.get("access_token"):
+            raise MetaApiError("Instagram token exchange returned no access token")
+        # Long-lived token (about 60 days), refreshable server-side.
+        long = self._call("GET", f"{IG_GRAPH}/access_token", params={
+            "grant_type": "ig_exchange_token",
+            "client_secret": self.settings.instagram_app_secret,
+            "access_token": short["access_token"],
+        })
+        if not long.get("access_token"):
+            raise MetaApiError("Instagram long-lived token exchange returned no access token")
+        return InstagramTokenResult(long["access_token"], self._expiry(long),
+                                    str(short.get("user_id", "")), _permissions(short.get("permissions")))
+
+    def refresh(self, access_token: str) -> InstagramTokenResult:
+        """Allowed for tokens at least 24 h old and not yet expired."""
+        body = self._call("GET", f"{IG_GRAPH}/refresh_access_token",
+                          params={"grant_type": "ig_refresh_token", "access_token": access_token})
+        if not body.get("access_token"):
+            raise MetaApiError("Instagram token refresh returned no access token")
+        return InstagramTokenResult(body["access_token"], self._expiry(body))
+
+
+class GraphFactories:
+    """Picks the Graph client for a connection's provider. Calling it directly keeps the
+    original single-provider behaviour (Facebook Login)."""
+
+    def __init__(self, facebook, instagram):
+        self.facebook, self.instagram = facebook, instagram
+
+    def __call__(self, token: str):
+        return self.facebook(token)
+
+    def for_provider(self, provider: str):
+        return self.instagram if provider == "instagram" else self.facebook
+
+
+def graph_for(graph_factory, provider: str, token: str):
+    pick = getattr(graph_factory, "for_provider", None)
+    return pick(provider)(token) if pick else graph_factory(token)
+
+
+def default_graph_factories(settings: Settings) -> GraphFactories:
+    return GraphFactories(lambda token: GraphClient(token, settings.graph_version),
+                          lambda token: InstagramGraphClient(token, settings.graph_version))

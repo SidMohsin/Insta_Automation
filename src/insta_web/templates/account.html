@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Your account · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Your account</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Account</div>
+    <h1 class="page-title">{{ user.name or user.email }}</h1>
+    <p class="page-sub">{{ user.email }}</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">{{ icon('logout') }}Sign out</button></form>
+  </div>
+</div>
+
+<section class="section">
+<div class="panel"><div class="panel-body">
+<dl class="kv">
+  <dt>Role</dt><dd><span class="tag">{{ user.role }}</span></dd>
+  <dt>What you can do</dt><dd>{% if is_admin %}Everything: users, every client, sheets, guarded apply, worker health and the full audit log.
+  {% elif can_manage %}Manage the clients you belong to (brands, timezone, sheet mappings, previews and guarded apply) and assign creators to them.
+  {% else %}Connect, test and ingest Instagram accounts, and view reports and sheet previews, for the clients you are assigned to.{% endif %}</dd>
+  <dt>Sign-in</dt><dd>{% if ident %}Google{% if ident.last_login_at %} <span class="muted">&middot; last {{ ident.last_login_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>{% endif %}{% else %}<span class="muted">No Google identity linked{% if settings.dev_login_enabled %} (development login){% endif %}</span>{% endif %}</dd>
+  <dt>Client access</dt><dd>{% if is_admin %}All clients{% else %}{% for c in clients %}<span class="tag">{{ c.name }}</span> {% else %}<span class="muted">None yet. Ask an admin or your studio manager to add you to a client.</span>{% endfor %}{% endif %}</dd>
+  <dt>Accounts assigned to you</dt><dd>{% for a in assigned %}<a href="/accounts/{{ a.id }}/media">@{{ a.ig_username or a.ig_user_id }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">none</span>{% endfor %}</dd>
+</dl>
+</div></div>
+</section>
+{% endblock %}

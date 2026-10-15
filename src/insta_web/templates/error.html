@@ -1,3 +1,15 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>{{ title }}</h1><p>{{ message }}</p><p><a href="/">Back to accounts</a></p></div>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block crumbs %}<span class="here">{{ title }}</span>{% endblock %}
+{% block content %}
+{% if user %}
+<div class="page-head"><div class="titles"><div class="eyebrow">Something needs attention</div><h1 class="page-title">{{ title }}</h1></div></div>
+<div class="callout error" style="max-width:720px">{{ icon('alert') }}<div>{{ message }}</div></div>
+<p><a href="/">{{ icon('back') }} Back to accounts</a></p>
+{% else %}
+<h1>{{ title }}</h1>
+<div class="panel"><div class="panel-body">
+<p style="margin:0">{{ message }}</p>
+</div></div>
+<p class="small" style="text-align:center;margin-top:18px"><a href="/">Back to accounts</a> &nbsp;&middot;&nbsp; <a href="/login">Sign in</a></p>
+{% endif %}
 {% endblock %}

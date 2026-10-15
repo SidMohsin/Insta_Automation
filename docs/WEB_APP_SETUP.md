@@ -259,6 +259,192 @@ Migration `0007_apply_ledger` (additive).
   completed worker cycle for 2 h (ADMIN only), failed ingestion runs (24 h), sheets with changed
   headers or read errors, and apply runs with failures/conflicts (7 days).
 
+## 14. Users, roles and team onboarding
+
+### Roles
+| Role | Can do | Cannot do |
+|---|---|---|
+| ADMIN | Everything: **Users**, every client (no membership needed), team access, account enable/disable, sheet mapping, previews, guarded apply, worker cycles, full audit log | Change their own role or deactivate themselves (ask another admin) |
+| STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
+| CREATOR | For clients they are a member of: connect Instagram, test fetch, media ingestion, reports/CSV, sheet scan and dry-run previews, health and audit for those clients | Users, client/brand/team settings, sheet mapping, apply, anything of another client (returns "Not found") |
+
+There is no public sign-up, no password and no shared login. Production sign-in is Google, limited to
+one Workspace domain (consumer Gmail accounts are refused).
+
+### One-time setup by the admin (before the first employee)
+1. Configure Google sign-in (section 9): OAuth client (Web application) in Google Cloud Console, consent
+   screen type **Internal**, redirect URI `http://localhost:8000/auth/google/callback` locally (HTTPS URL
+   in production), then `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET`, `GOOGLE_WORKSPACE_DOMAIN`
+   in `.env`, and restart the server.
+2. Make yourself an admin under your **Workspace** email: sign in with Google once, then
+   `python -m insta_web set-role --email you@yourcompany.com --role ADMIN` (or, while the development
+   login still works locally, add yourself on **Users** as ADMIN before signing in).
+3. Create the client and its brands on **Clients**.
+
+### Onboarding an employee (admin)
+1. **Users → Add user**: their exact Workspace email and role (CREATOR for most employees).
+2. **Clients → (client) → Give a team member access**: pick the employee. A studio manager can do this
+   for CREATORs on their own clients.
+3. Optional: when connecting an account (Connect Instagram → Connect selected accounts), set
+   **Assign to** to that employee.
+4. Send the employee the app URL. Nothing else is shared: no password, no token.
+
+### Employee's first day
+1. Open the app URL → **Sign in with Google** → choose the Workspace account. The first verified
+   sign-in links their Google identity to the record the admin created (role and access kept).
+2. **Accounts** (landing page) lists the Instagram accounts of their clients, with connection status,
+   latest test fetch and last ingestion. If it says *You don't have access to any clients yet*, the
+   admin has not done step 2 above.
+3. Account work: **Test fetch** checks access; **Media & ingestion → Run media ingestion** lists posts
+   and stores lifetime insights. 7-day values appear automatically once a post is 7 days old (hourly
+   worker); they are never estimated.
+4. **Connect Instagram** (only if they manage a client's Facebook Page): Facebook login, select the
+   Page, then tick the account and choose client/brand on the connection page.
+5. **Reports**: filter, switch Posts / Weekly / Monthly, download CSV. "Lifetime" figures are totals as of
+   the latest capture; 7-day figures exist only for genuine 7-day captures.
+6. **Sheets**: open a connected sheet to scan links and build a dry-run preview (no writes).
+7. **Your account** (click your name, bottom left) shows role, clients and assigned accounts;
+   **Sign out** is there and next to the name.
+
+### Changing or removing access
+- **Users → Deactivate**: their open sessions stop at the next request and Google sign-in is refused.
+- **Clients → Remove** (next to a member): revokes that client and clears their account assignments there.
+- A Workspace user who signs in without being added becomes a CREATOR with no client access.
+
+### Testing roles locally
+- Without Google configured, use the development login (only with `APP_ENV=development`,
+  `DEV_LOGIN_ENABLED=1`, from the local machine). Pick an existing user or create one with a role,
+  then sign out and sign in as another. Use a separate browser profile per role to compare. This tests
+  roles and permissions, **not** Google sign-in.
+- To test Google sign-in for real you need two Workspace accounts (admin + employee) and step 1 of the
+  one-time setup. Development login keeps working alongside it locally.
+- Automated coverage: `tests/unit/test_rbac_users.py` (role boundaries, onboarding, deactivation) and
+  `tests/unit/test_phase23.py` (Google OIDC with a fake provider).
+
+### Connecting a client's Instagram (example: Pinecap Test)
+**Easiest: Sign in with Instagram** (section 15) — no Facebook Page. The steps below are the
+Facebook Login alternative for accounts managed through a Page.
+
+Instagram insights are read through the Instagram Graph API, which is reached via **Facebook Login**:
+the Instagram account must be a Professional (Business/Creator) account linked to a Facebook Page, and
+the person who logs in must have a task on that Page. Instagram usernames/passwords are never used.
+While the Meta app has Standard Access, only people with a role on the Meta app (administrator,
+developer or tester) can complete the login. Steps:
+1. Instagram app (Pinecap): Settings → Account type and tools → Professional account; then link it to a
+   Facebook Page (Accounts Center / Page settings → Linked accounts → Instagram).
+2. Make sure the Facebook user who will log in has full control or a task on that Page and a role on the
+   Meta app (developers.facebook.com → the app → App roles → Roles; testers must accept the invite).
+3. In this app as ADMIN: **Clients** has the client and brand (e.g. *Pinecap Test* / *Pinecap*).
+4. **Connect Instagram** → Facebook dialog → *Edit access* / choose Pages: tick the Pinecap Page **and keep
+   every Page already connected** (an unticked Page loses access) → approve all permissions.
+5. Back on the connection page: tick the Pinecap account, choose *Pinecap Test / Pinecap*, assign it,
+   **Connect selected accounts**. Then **Test fetch** and **Media & ingestion → Run media ingestion**.
+
+### Test spreadsheet for a test client
+`docs/templates/tracker_test_template.csv` has the Tracker header row, five rows labelled `TEST`
+(brand *Pinecap Test*), the `V` formula `=(U{row}/T{row})*100`, and empty `Q` (link) and `S/T/U`
+(7-day) cells. Google Sheets: **File → Import → Upload** the CSV → *Create new spreadsheet*; rename the
+tab (e.g. `Tracker`), paste real Reel links in column Q, and share the file with the service-account
+email (Viewer to read; Editor only when a write test is approved). Connect it on **Sheets** with
+*This spreadsheet is a test copy* ticked. `tests/unit/test_tracker_template.py` keeps the template
+mapping identical to the real Tracker.
+
+## 15. Sign in with Instagram (Instagram API with Instagram Login)
+
+**Connect Instagram** now offers two paths. *Sign in with Instagram* (recommended) needs no Facebook
+Page: the person who can log in to the Instagram Business/Creator account signs in on instagram.com
+and approves access. *Facebook Login* (section 2) stays available for Page-managed accounts. Both
+store one encrypted connection; everyone with access to the account's client then sees its data.
+
+What it uses (Meta docs: Business Login for Instagram; IG Media Insights):
+- Authorize: `https://www.instagram.com/oauth/authorize` with
+  `scope=instagram_business_basic,instagram_business_manage_insights`, `response_type=code`, `state`.
+- Code exchange: `POST https://api.instagram.com/oauth/access_token` (short-lived), then
+  `GET https://graph.instagram.com/access_token?grant_type=ig_exchange_token` (long-lived, ~60 days).
+- Refresh: `GET https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token`. The hourly
+  worker refreshes Instagram Login tokens when 30 days or less remain (allowed once 24 h old). A revoked
+  token marks the account *needs reauth*. Facebook Login tokens still need a reconnect.
+- Data: `graph.instagram.com` with the same paths as before: `/{ig-user-id}` (followers, media count),
+  `/{ig-user-id}/media`, `/{media-id}/insights`. Every metric the app stores for Reels is documented for
+  Instagram Login: views, reach, likes, comments, shares, saved, total_interactions,
+  ig_reels_avg_watch_time, ig_reels_video_view_total_time. 7-day milestones, reports and sheet
+  matching work unchanged (they key on the Instagram account ID and media shortcode).
+- Not available with Instagram Login (unused by this app): ads, tagging, `total_*` Facebook-only metrics,
+  insights webhooks.
+
+Meta App Dashboard (one-time, by the Meta app admin):
+1. developers.facebook.com → your app → **Add product / use case → Instagram → API setup with Instagram
+   login** (use case "Manage messaging and content on Instagram").
+2. Copy the **Instagram app ID** and **Instagram app secret** shown there (they differ from the Meta
+   app ID/secret) into `.env`:
+   ```
+   INSTAGRAM_APP_ID=...
+   INSTAGRAM_APP_SECRET=...
+   INSTAGRAM_REDIRECT_URI=http://localhost:8000/auth/instagram/callback   # optional; this is the default
+   ```
+3. **Set up Instagram business login → Business login settings → OAuth redirect URIs**: add exactly the
+   value of `INSTAGRAM_REDIRECT_URI` (the dashboard may add a trailing slash; the two must match).
+   If the dashboard refuses `http://localhost`, use HTTPS locally: create a localhost certificate
+   (e.g. `mkcert localhost`), set `INSTAGRAM_REDIRECT_URI=https://localhost:8000/auth/instagram/callback`,
+   start with `python -m insta_web serve --ssl-certfile localhost.pem --ssl-keyfile localhost-key.pem`
+   and open `https://localhost:8000`. Production must use the public HTTPS URL.
+4. Permissions: `instagram_business_basic` and `instagram_business_manage_insights`. Standard Access is
+   enough for accounts your agency owns or manages; accounts you do not own need **Advanced Access**
+   through App Review (with Business Verification). Meta's docs say Standard Access covers accounts you
+   "have added to your app in the App Dashboard": in **API setup with Instagram login → Generate access
+   tokens → Add account**, add the Instagram account (it receives a tester invite to accept in the
+   Instagram app). Exact menu names can differ by dashboard version; not yet verified live here.
+5. Restart the server. `/connect` shows *Sign in with Instagram* once the ID and secret are set.
+
+Manual OAuth test (account owner, in a normal browser; never share passwords or tokens):
+1. Sign in to this app as ADMIN → **Clients**: the client and brand exist (e.g. *Pinecap Test / Pinecap*).
+2. **Connect Instagram → Sign in with Instagram** → log in as the Pinecap account → **Allow**.
+3. Expected: back on a connection page titled *@pinecap* (*Instagram Login connection*), one account row.
+   Tick it, choose *Pinecap Test / Pinecap*, **Connect selected accounts**.
+4. **Test fetch** on the dashboard, then **Media & ingestion → Run media ingestion**.
+5. Error checks: choosing *Cancel* → "Instagram access was not approved"; a personal account →
+   "Switch it to a Professional account"; unticking insights → "Missing required permissions".
+6. Report back; the operator verifies stored media IDs, permalinks, publish/first-seen times and insights.
+
+## 16. TEST ONLY: hourly metrics in one test spreadsheet
+
+Purpose: watch real Instagram numbers land in a sheet every hour without waiting 7 days.
+Instagram **media insights are lifetime only** (Meta: the period is fixed to `lifetime`; no time
+range; data can lag up to 48 h; reach is an estimate of unique accounts). So there are three groups:
+lifetime totals (these test columns), 7-day values (S/T/U, unchanged, genuine 7-day captures only),
+and *changes between two captures*, which are **not** last-hour activity.
+
+- Spreadsheet: *Automation Test - Hourly Metrics* (its ID is the `HOURLY_TEST_SHEET_ID` value in `.env`), in the
+  project owner's own Google account, tab `Tracker  Monthly Calendar`: the Tracker header row, row
+  formatting/validation, column widths and frozen panes from the test copy (no client values copied),
+  five rows labelled `TEST`. Service account shared as Editor on this file only.
+- Columns written (exact headers required; anything else blocks every write):
+
+  | Col | Header | Value |
+  |---|---|---|
+  | AD | Lifetime Views (latest) | cumulative views at the latest capture |
+  | AE | Lifetime Reach (latest, estimated) | cumulative unique reach (Meta estimate) |
+  | AF | Lifetime Interactions (latest) | cumulative total_interactions |
+  | AG | Lifetime Captured At (UTC) | when that capture was taken |
+  | AH | Views Change Since Previous Capture | AD minus the most recent earlier successful views snapshot |
+  | AI | Interactions Change Since Previous Capture | same for total_interactions |
+  | AJ | Previous Capture At (UTC) | time of that earlier snapshot (both times if they differ) |
+
+  `n/a` when Meta returned no value or no earlier snapshot exists (never 0). Negative changes are kept
+  (Meta revised a counter). No reach change: reach is not additive. Changes reflect when Meta's counter
+  moved, not when the activity happened, and the interval is whatever lies between the two captures.
+  S/T/U, the V formula and the W-Y manual columns are never touched; the inspector marks AD-AJ as
+  protected so they can never be mapped to 7-day fields.
+- How it runs: inside the existing hourly worker (Task Scheduler `InstaReportingWorker` →
+  `scripts/run_worker.ps1` → `worker --once`), after the normal cycle, under the same lease. Each run
+  takes a fresh insights capture (trigger `hourly_test`, stored as normal append-only snapshots) for
+  the posts linked in that sheet, then writes, reads back and audits (`sheet.hourly_test_sync`).
+- Isolation: only `HOURLY_TEST_SHEET_ID`; that sheet must be connected as a test copy, mapped, and
+  have "test" in both its stored and live title; a changed link, a formula or a changed header blocks
+  the write. Independent of `SHEETS_WRITE_ENABLED` (which stays off).
+- Run once by hand: `python -m insta_web hourly-test-sync`.
+- **Disable**: delete the `HOURLY_TEST_SHEET_ID=` line from `.env` (takes effect at the next run).
+
 ## Tests
 ```powershell
 python -m pytest            # unit tests (mocked), includes the original CLI tests

@@ -1,26 +1,41 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Client sheets</h1>
-<p class="small muted">Sheets are read with a read-only Google permission. Share each sheet with the service account
-(Viewer is enough to inspect and match). Nothing is written to client sheets.</p>
-{% if can_manage and clients %}
-<form method="post" action="/sources/validate" class="grid">
-<input type="hidden" name="csrf_token" value="{{ csrf }}">
-<label>Client<br><select name="client_id">{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></label>
-<label>Google Sheet URL or ID<br><input name="sheet" required placeholder="https://docs.google.com/spreadsheets/d/..."></label>
-<div><br><button class="btn">Check access</button></div>
-</form>
-{% elif not clients %}<p class="muted">Create a client first.</p>{% endif %}
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Sheets · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Sheets</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Google Sheets</div>
+    <h1 class="page-title">Client sheets</h1>
+    <p class="page-sub">Sheets are read with a read-only Google permission. Share each sheet with the service account
+    (Viewer is enough to inspect and match). Nothing is written to client sheets.</p>
+  </div>
 </div>
-<div class="card"><h2>Connected tabs</h2>
+
+<section class="section">
+{% if can_manage and clients %}
+<form method="post" action="/sources/validate" class="filters">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <div class="field" style="flex:0 1 220px"><label for="src-client">Client</label><select id="src-client" name="client_id">{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div>
+  <div class="field" style="flex:1 1 360px"><label for="src-sheet">Google Sheet URL or ID</label><input id="src-sheet" name="sheet" required placeholder="https://docs.google.com/spreadsheets/d/..."></div>
+  <div class="go"><button class="btn">{{ icon('search') }}Check access</button></div>
+</form>
+{% elif not clients %}<div class="callout info">{{ icon('info') }}<div>{% if can_manage %}Create a client first.{% else %}You are not assigned to any client yet. Ask an admin or your studio manager for access.{% endif %}</div></div>{% endif %}
+</section>
+
+<section class="section">
+<div class="section-head"><h2 class="section-title">Connected tabs</h2>{% if sources %}<span class="meta">{{ sources|length }} tab(s)</span>{% endif %}</div>
 {% if sources %}
-<table><tr><th>Client</th><th>Spreadsheet / tab</th><th>Status</th><th>Inspected (UTC)</th></tr>
+<div class="table-wrap"><table>
+<thead><tr><th>Client</th><th>Spreadsheet / tab</th><th>Write policy</th><th>Status</th><th>Inspected (UTC)</th></tr></thead>
+<tbody>
 {% for s in sources %}<tr>
 <td>{{ s.client.name }}</td>
-<td><a href="/sources/{{ s.id }}">{{ s.spreadsheet_title or s.spreadsheet_id }} / {{ s.tab_name }}</a>
-{% if s.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected</span>{% endif %}</td>
+<td><a href="/sources/{{ s.id }}"><strong>{{ s.spreadsheet_title or s.spreadsheet_id }}</strong> / {{ s.tab_name }}</a></td>
+<td>{% if s.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected</span>{% endif %}</td>
 <td><span class="pill {{ 'run-success' if s.status == 'mapped' else 'run-partial' }}">{{ s.status }}</span></td>
-<td class="small">{{ s.inspected_at.strftime('%Y-%m-%d %H:%M') if s.inspected_at else '' }}</td>
-</tr>{% endfor %}</table>
-{% else %}<p class="muted">No sheets connected yet.</p>{% endif %}
-</div>
+<td class="small num muted">{{ s.inspected_at.strftime('%Y-%m-%d %H:%M') if s.inspected_at else '' }}</td>
+</tr>{% endfor %}
+</tbody></table></div>
+{% else %}<div class="empty"><strong>No sheets connected yet</strong>{% if can_manage %}Check access to a client sheet above to connect one of its tabs.{% else %}An admin or studio manager connects client sheets; connected sheets for your clients will appear here.{% endif %}</div>{% endif %}
+</section>
 {% endblock %}

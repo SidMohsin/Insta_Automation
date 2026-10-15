@@ -16,6 +16,10 @@ NEEDS_REAUTH = "needs_reauth"
 MISSING_PERMISSIONS = "missing_permissions"
 ERROR = "error"
 
+# Meta connection providers
+PROVIDER_FACEBOOK = "facebook"
+PROVIDER_INSTAGRAM = "instagram"
+
 
 class User(Base):
     __tablename__ = "users"
@@ -74,6 +78,11 @@ class MetaConnection(Base):
     owner_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     fb_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
     fb_user_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # "facebook": Facebook Login (fb_user_id = app-scoped Facebook user, graph.facebook.com).
+    # "instagram": Instagram Login (fb_user_id = the Instagram professional account ID,
+    # graph.instagram.com, refreshable token). Added in migration 0009.
+    provider: Mapped[str] = mapped_column(String(16), nullable=False, default=PROVIDER_FACEBOOK,
+                                          server_default=PROVIDER_FACEBOOK)
     token_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     granted_permissions: Mapped[list] = mapped_column(JSON, nullable=False, default=list)

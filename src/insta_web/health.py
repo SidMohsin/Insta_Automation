@@ -48,19 +48,23 @@ def alerts(db: Session, user: m.User, now=None) -> list[Alert]:
         if not _in_scope(ids, acc.client_id) or not acc.enabled:
             continue
         conn = acc.connection
+        reconnect = "/connect/instagram" if conn.provider == m.PROVIDER_INSTAGRAM else "/connect/meta"
         if acc.status in (m.NEEDS_REAUTH, m.MISSING_PERMISSIONS) or conn.status in (m.NEEDS_REAUTH, m.MISSING_PERMISSIONS):
             out.append(Alert("reconnect", "error", f"@{acc.ig_username} needs reconnection "
-                             f"({conn.status if conn.status != m.ACTIVE else acc.status}).", "/connect/meta"))
+                             f"({conn.status if conn.status != m.ACTIVE else acc.status}).", reconnect))
             continue
         if conn.token_expires_at is not None:
             days = (as_utc(conn.token_expires_at) - now).total_seconds() / 86400
             if days <= 0:
                 out.append(Alert("token_expired", "error", f"@{acc.ig_username}: Meta authorization expired.",
-                                 "/connect/meta"))
+                                 reconnect))
             elif days <= EXPIRY_WARN_DAYS:
                 out.append(Alert("token_expiring", "warning",
-                                 f"@{acc.ig_username}: Meta authorization expires in {int(days)} day(s). Reconnect before then.",
-                                 "/connect/meta"))
+                                 (f"@{acc.ig_username}: Instagram authorization expires in {int(days)} day(s) and automatic "
+                                  "renewal has not succeeded yet. Check the worker, or reconnect."
+                                  if conn.provider == m.PROVIDER_INSTAGRAM else
+                                  f"@{acc.ig_username}: Meta authorization expires in {int(days)} day(s). Reconnect before then."),
+                                 reconnect))
 
     if ids is None:  # system-wide worker health: ADMIN only
         last_ok = db.scalar(select(m.WorkerCycle).where(m.WorkerCycle.status == "completed")

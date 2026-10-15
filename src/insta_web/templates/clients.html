@@ -1,26 +1,58 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Clients</h1>
-{% if can_manage %}
-<form method="post" action="/clients"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<input name="name" required placeholder="New client name"> <input name="timezone" value="Asia/Kolkata" aria-label="Timezone" title="IANA timezone, e.g. Asia/Kolkata"> <button class="btn">Add client</button></form>
-{% else %}<p class="muted small">Only admins and studio managers can create clients and brands.</p>{% endif %}
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Clients · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Clients</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Workspace</div>
+    <h1 class="page-title">Clients</h1>
+    <p class="page-sub">Clients group brands and Instagram accounts. Access is granted per client; reports use each client's timezone.</p>
+  </div>
 </div>
+
+<section class="section">
+{% if can_manage %}
+<form method="post" action="/clients" class="filters" style="margin-bottom:0"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <div class="field"><label for="new-client">New client</label><input id="new-client" name="name" required placeholder="Client name"></div>
+  <div class="field"><label for="new-tz">Reporting timezone</label><input id="new-tz" name="timezone" value="Asia/Kolkata" aria-label="Timezone" title="IANA timezone, e.g. Asia/Kolkata"></div>
+  <div class="go"><button class="btn">{{ icon('plus') }}Add client</button></div>
+</form>
+{% else %}<div class="callout info">{{ icon('info') }}<div>Only admins and studio managers can create clients and brands.</div></div>{% endif %}
+</section>
+
 {% for c in clients %}
-<div class="card"><h2>{{ c.name }}</h2>
-<p class="small muted">Reporting timezone: <strong>{{ c.timezone }}</strong>{% if can_manage %} <form class="inline" method="post" action="/clients/{{ c.id }}/timezone"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="timezone" value="{{ c.timezone }}" aria-label="Timezone"> <button class="btn link small">Change</button></form>{% endif %}</p>
-<p class="small muted">Brands: {% for b in c.brands %}{{ b.name }}{% if not loop.last %}, {% endif %}{% else %}none yet{% endfor %}</p>
-{% if can_manage %}
-<form method="post" action="/clients/{{ c.id }}/brands"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<input name="name" required placeholder="New brand"> <button class="btn secondary">Add brand</button></form>
-{% endif %}
-<p class="small muted" style="margin-top:10px">Team with access: {% for u in members[c.id] %}{{ u.email }} ({{ u.role }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
-{% if all_users %}
-<form method="post" action="/clients/{{ c.id }}/members"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<select name="user_id">{% for u in all_users %}<option value="{{ u.id }}">{{ u.email }} ({{ u.role }})</option>{% endfor %}</select>
-<button class="btn secondary">Give access</button></form>
-{% endif %}
-</div>
+<section class="section panel">
+  <div class="panel-body">
+    <div class="section-head" style="margin-bottom:14px">
+      <h2 class="section-title" style="font:500 20px/1.2 var(--serif)">{{ c.name }}</h2>
+      <span class="meta">{{ c.brands | length }} brand(s)</span>
+    </div>
+    <dl class="kv">
+      <dt>Reporting timezone</dt>
+      <dd>{% if can_manage %}<form class="inline" method="post" action="/clients/{{ c.id }}/timezone"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="timezone" value="{{ c.timezone }}" aria-label="Timezone" style="height:28px;width:170px"> <button class="btn link small">Change</button></form>
+        {% else %}<strong>{{ c.timezone }}</strong>{% endif %}</dd>
+      <dt>Brands</dt>
+      <dd>{% for b in c.brands %}<span class="tag">{{ b.name }}</span> {% else %}<span class="muted">none yet</span>{% endfor %}</dd>
+      <dt>Team with access</dt>
+      <dd>{% for u in members[c.id] %}<span class="nowrap" style="display:inline-flex;align-items:center;gap:6px;margin-right:14px">{{ u.email }} <span class="muted small">({{ u.role }}{% if not u.is_active %}, deactivated{% endif %})</span>{% if u.id in removable[c.id] %}<form class="inline" method="post" action="/clients/{{ c.id }}/members/{{ u.id }}/remove"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small danger-link" title="Remove {{ u.email }} from {{ c.name }}">Remove</button></form>{% endif %}</span>{% else %}<span class="muted">no members yet</span>{% endfor %}
+        <span class="sub">Admins can access every client.</span></dd>
+    </dl>
+    {% if can_manage %}<hr class="divider" style="margin:16px 0">
+    <div class="form-row" style="gap:20px">
+    {% if can_manage %}
+    <form method="post" action="/clients/{{ c.id }}/brands" class="form-row"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div class="field"><label>Add brand</label><input name="name" required placeholder="New brand"></div><button class="btn secondary">Add brand</button></form>
+    {% endif %}
+    {% set candidates = all_users | rejectattr('id', 'in', members[c.id] | map(attribute='id') | list) | list %}
+    {% if candidates %}
+    <form method="post" action="/clients/{{ c.id }}/members" class="form-row"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <div class="field"><label>Give a team member access</label><select name="user_id">{% for u in candidates %}<option value="{{ u.id }}">{{ u.email }} ({{ u.role }})</option>{% endfor %}</select></div>
+      <button class="btn secondary">Give access</button></form>
+    {% endif %}
+    </div>{% endif %}
+  </div>
+</section>
 {% else %}
-<div class="card"><p class="muted">No clients you can access.</p></div>
+<div class="empty"><strong>No clients</strong>There are no clients you can access.</div>
 {% endfor %}
 {% endblock %}

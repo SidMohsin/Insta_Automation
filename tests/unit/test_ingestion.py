@@ -361,10 +361,12 @@ def test_migration_0002_on_existing_database_preserves_rows(tmp_path):
         db.execute(sa.table("clients", sa.column("id"), sa.column("name"), sa.column("created_at"))
                    .insert().values(id=1, name="C", created_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")))
         db.execute(m.Brand.__table__.insert().values(id=1, client_id=1, name="B"))
-        db.execute(m.MetaConnection.__table__.insert().values(
+        now_s = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+        db.execute(sa.table("meta_connections", *(sa.column(c) for c in (  # 0001-era columns (0009 adds provider)
+            "id", "owner_user_id", "fb_user_id", "fb_user_name", "token_ciphertext", "granted_permissions",
+            "missing_permissions", "status", "created_at", "updated_at"))).insert().values(
             id=1, owner_user_id=1, fb_user_id="f", fb_user_name="F", token_ciphertext=cipher.encrypt(TOKEN),
-            granted_permissions=[], missing_permissions=[], status="active",
-            created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)))
+            granted_permissions="[]", missing_permissions="[]", status="active", created_at=now_s, updated_at=now_s))
         db.execute(m.InstagramAccount.__table__.insert().values(
             id=1, ig_user_id=IG, ig_username="u", page_id="p", connection_id=1, client_id=1, brand_id=1,
             enabled=True, status="active", connected_at=datetime.now(timezone.utc)))
@@ -381,6 +383,8 @@ def test_migration_0002_on_existing_database_preserves_rows(tmp_path):
         assert db.scalar(select(func.count()).select_from(m.AccountTestResult)) == 1
         assert db.execute(select(m.MetaConnection.token_ciphertext)).scalar() == blob_before
         assert cipher.decrypt(blob_before) == TOKEN
+        # existing connections become Facebook Login connections (migration 0009 default)
+        assert db.execute(select(m.MetaConnection.provider)).scalar() == m.PROVIDER_FACEBOOK
 
     command.downgrade(cfg, "0001")  # rollback removes only the new tables
     names = set(inspect(make_engine(url)).get_table_names())

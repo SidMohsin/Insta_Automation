@@ -1,0 +1,47 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Connect Instagram · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Connect Instagram</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Accounts</div>
+    <h1 class="page-title">Connect an Instagram account</h1>
+    <p class="page-sub">Connect once per account. After that, everyone with access to the account's client sees its
+    data here; nobody else needs to sign in to Instagram. We never see or store Instagram passwords.</p>
+  </div>
+</div>
+{% if not has_clients %}
+<div class="callout info">{{ icon('info') }}<div>{% if user.role in ('ADMIN', 'STUDIO_MANAGER') %}Create a <a href="/clients">client and brand</a> first: every connected account is filed under a client.{% else %}You are not assigned to any client yet. Ask an admin or your studio manager to add you to the client this account belongs to.{% endif %}</div></div>
+{% endif %}
+
+<section class="section">
+<div class="form-grid" style="align-items:stretch">
+  <div class="panel"><div class="panel-body" style="display:flex;flex-direction:column;gap:10px;height:100%">
+    <div class="section-head" style="margin:0"><h2 class="section-title">Sign in with Instagram</h2><span class="pill active">recommended</span></div>
+    <p class="small" style="margin:0">For Instagram Business or Creator accounts. The account owner (or anyone who can log in to the
+    account) signs in on instagram.com and approves read access to profile, posts and insights. No Facebook Page needed.</p>
+    <ol class="small muted" style="margin:0;padding-left:18px">
+      <li>Click the button and log in to the Instagram account you want to connect.</li>
+      <li>Choose <strong>Allow</strong> for every permission.</li>
+      <li>Back here, file the account under its client and brand.</li>
+    </ol>
+    <div style="margin-top:auto">{% if instagram_ready and has_clients %}<a class="btn accent" href="/connect/instagram">{{ icon('at') }}Sign in with Instagram</a>
+    {% elif not instagram_ready %}<span class="small muted">Not set up on this server yet (an admin adds the Instagram app ID and secret).</span>{% endif %}</div>
+  </div></div>
+  <div class="panel" style="margin-top:0"><div class="panel-body" style="display:flex;flex-direction:column;gap:10px;height:100%">
+    <div class="section-head" style="margin:0"><h2 class="section-title">Use Facebook Login</h2></div>
+    <p class="small" style="margin:0">For accounts managed through a Facebook Page (for example in Meta Business Suite).
+    You sign in to Facebook and pick the Pages whose Instagram accounts to connect.</p>
+    <ol class="small muted" style="margin:0;padding-left:18px">
+      <li>The Instagram account must be linked to a Facebook Page you manage.</li>
+      <li>In the Facebook dialog, keep every Page already connected selected.</li>
+      <li>Back here, tick the accounts and file them under client and brand.</li>
+    </ol>
+    <div style="margin-top:auto">{% if facebook_ready and has_clients %}<a class="btn secondary" href="/connect/meta">Continue with Facebook</a>
+    {% elif not facebook_ready %}<span class="small muted">Not set up on this server yet.</span>{% endif %}</div>
+  </div></div>
+</div>
+<p class="note" style="margin-top:14px">Either way, the connection is stored encrypted on the server. Reconnect from here if an
+account shows <em>needs reauth</em>.</p>
+</section>
+{% endblock %}

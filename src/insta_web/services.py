@@ -11,9 +11,11 @@ from sqlalchemy.orm import Session
 from insta_sync.errors import MetaApiError
 from insta_sync.normalize import extract_media_value
 
+from . import audit
 from . import models as m
 from .db import as_utc, utcnow
-from .meta_connector import GraphClient, TokenResult, missing_permissions
+from .meta_connector import (PROFESSIONAL_ACCOUNT_TYPES, GraphClient, InstagramTokenResult, TokenResult,
+                             graph_for, missing_instagram_permissions, missing_permissions)
 from .security import CryptoError, TokenCipher, redact
 
 STATE_TTL = timedelta(minutes=10)
@@ -91,6 +93,35 @@ def require_connection(db: Session, user: m.User, connection_id: int) -> m.MetaC
 
 def can_manage_clients(user: m.User) -> bool:
     return user.role in ("ADMIN", "STUDIO_MANAGER")
+
+
+def can_manage_membership(db: Session, actor: m.User, client_id: int, target: m.User) -> bool:
+    """Team assignment. ADMIN: anyone on any client. STUDIO_MANAGER: only CREATOR users, only on
+    clients the manager is a member of (never other managers or admins, never themselves).
+    Admins already see every client, so a membership for an ADMIN target is never needed."""
+    if is_admin(actor):
+        return True
+    return (actor.role == "STUDIO_MANAGER" and target.role == "CREATOR" and target.id != actor.id
+            and can_access_client(db, actor, client_id))
+
+
+def assignable_users(db: Session, actor: m.User) -> list[m.User]:
+    """Users the actor may add to a client (active only)."""
+    q = select(m.User).where(m.User.is_active.is_(True)).order_by(m.User.email)
+    if is_admin(actor):
+        q = q.where(m.User.role != "ADMIN")
+    elif actor.role == "STUDIO_MANAGER":
+        q = q.where(m.User.role == "CREATOR")
+    else:
+        return []
+    return list(db.scalars(q))
+
+
+def client_members(db: Session, client_id: int) -> list[m.User]:
+    """Users holding an explicit membership (admins have implicit access and are not listed)."""
+    q = (select(m.User).join(m.ClientMembership, m.ClientMembership.user_id == m.User.id)
+         .where(m.ClientMembership.client_id == client_id).order_by(m.User.email))
+    return list(db.scalars(q))
 
 
 def users_with_client_access(db: Session, client_id: int) -> list[m.User]:
@@ -182,6 +213,110 @@ def complete_connection(db: Session, cipher: TokenCipher, user: m.User, token: T
     return ConnectOutcome(conn, found, missing)
 
 
+class ConnectError(Exception):
+    """A connection that must not be stored, with a message the person can act on."""
+
+
+INSTAGRAM_LOGIN_PAGE = "Instagram Login (no Facebook Page)"
+
+
+def complete_instagram_connection(db: Session, cipher: TokenCipher, user: m.User,
+                                  token: InstagramTokenResult, graph) -> ConnectOutcome:
+    """Instagram Login: the token belongs to exactly one Instagram professional account.
+    It is stored as a connection (provider 'instagram') with that one discovered account,
+    which the person then assigns to a client/brand on the connection page as usual."""
+    me = graph.me()
+    ig_id = str(me.get("user_id") or token.user_id or "")
+    if not ig_id:
+        raise ConnectError("Instagram did not return the account ID. Try connecting again.")
+    if token.user_id and str(token.user_id) != ig_id:
+        raise ConnectError("Instagram returned inconsistent account IDs. Try connecting again.")
+    account_type = str(me.get("account_type") or "").upper()
+    if account_type and account_type not in PROFESSIONAL_ACCOUNT_TYPES:
+        raise ConnectError(f"@{me.get('username', '')} is a personal Instagram account. Switch it to a "
+                           "Professional account (Business or Creator) in the Instagram app, then connect again.")
+    missing = missing_instagram_permissions(token.permissions) if token.permissions else []
+
+    conn = db.scalar(select(m.MetaConnection).where(m.MetaConnection.owner_user_id == user.id,
+                                                    m.MetaConnection.provider == m.PROVIDER_INSTAGRAM,
+                                                    m.MetaConnection.fb_user_id == ig_id))
+    if conn is None:
+        conn = m.MetaConnection(owner_user_id=user.id, fb_user_id=ig_id, token_ciphertext=b"",
+                                provider=m.PROVIDER_INSTAGRAM)
+        db.add(conn)
+    conn.fb_user_name = f"@{me.get('username', '')}"
+    conn.token_ciphertext = cipher.encrypt(token.access_token)
+    conn.token_expires_at = token.expires_at
+    conn.granted_permissions = list(token.permissions)
+    conn.missing_permissions = missing
+    conn.status = m.MISSING_PERMISSIONS if missing else m.ACTIVE
+    conn.last_error = (f"Missing permissions: {', '.join(missing)}" if missing else None)
+    db.flush()
+    if not missing:
+        for acc in db.scalars(select(m.InstagramAccount).where(m.InstagramAccount.connection_id == conn.id)):
+            if acc.status in (m.NEEDS_REAUTH, m.MISSING_PERMISSIONS):
+                acc.status, acc.last_error = m.ACTIVE, None
+    for old in db.scalars(select(m.DiscoveredAccount).where(m.DiscoveredAccount.connection_id == conn.id)):
+        db.delete(old)
+    db.flush()
+    row = m.DiscoveredAccount(connection_id=conn.id, ig_user_id=ig_id, ig_username=me.get("username", ""),
+                              page_id="", page_name=INSTAGRAM_LOGIN_PAGE)
+    db.add(row)
+    db.commit()
+    return ConnectOutcome(conn, [row], missing)
+
+
+# Instagram Login tokens last ~60 days and can be refreshed once at least 24 h old. The worker
+# refreshes them when they have this much life left (so they are always well past 24 h old).
+IG_REFRESH_WITHIN = timedelta(days=30)
+
+
+def refresh_instagram_tokens(db: Session, cipher: TokenCipher, oauth, now=None) -> dict:
+    """Refresh due Instagram Login tokens. Facebook Login tokens cannot be refreshed and are
+    never touched. Returns counts. An invalid token marks the connection for reconnect."""
+    now = now or utcnow()
+    out = {"refreshed": 0, "failed": 0, "needs_reauth": 0}
+    conns = db.scalars(select(m.MetaConnection).where(m.MetaConnection.provider == m.PROVIDER_INSTAGRAM,
+                                                      m.MetaConnection.status == m.ACTIVE))
+    for conn in list(conns):
+        exp = as_utc(conn.token_expires_at) if conn.token_expires_at else None
+        if exp is None or exp - now > IG_REFRESH_WITHIN:
+            continue
+        if exp <= now:
+            conn.status, conn.last_error = m.NEEDS_REAUTH, "Instagram authorization expired. Reconnect Instagram."
+            _flag_accounts(db, conn, m.NEEDS_REAUTH, conn.last_error)
+            out["needs_reauth"] += 1
+            db.commit()
+            continue
+        try:
+            new = oauth.refresh(cipher.decrypt(conn.token_ciphertext))
+        except (MetaApiError, CryptoError) as e:
+            kind = getattr(e, "kind", "credential")
+            if kind in ("invalid_token", "credential"):
+                conn.status = m.NEEDS_REAUTH
+                conn.last_error = "Instagram authorization was revoked or expired. Reconnect Instagram."
+                _flag_accounts(db, conn, m.NEEDS_REAUTH, conn.last_error)
+                out["needs_reauth"] += 1
+            else:
+                out["failed"] += 1  # transient: retried next cycle, token still valid
+            db.commit()
+            audit.record(db, "instagram.token_refresh", actor_label="worker", entity_type="meta_connection",
+                         entity_id=conn.id, outcome="failed", details={"kind": kind})
+            continue
+        conn.token_ciphertext = cipher.encrypt(new.access_token)
+        conn.token_expires_at = new.expires_at
+        db.commit()
+        out["refreshed"] += 1
+        audit.record(db, "instagram.token_refresh", actor_label="worker", entity_type="meta_connection",
+                     entity_id=conn.id, details={"expires_at": str(new.expires_at)})
+    return out
+
+
+def _flag_accounts(db: Session, conn: m.MetaConnection, status: str, message: str) -> None:
+    for acc in db.scalars(select(m.InstagramAccount).where(m.InstagramAccount.connection_id == conn.id)):
+        acc.status, acc.last_error = status, message
+
+
 @dataclass
 class Selection:
     discovered_id: int
@@ -258,7 +393,7 @@ def run_test_fetch(db: Session, cipher: TokenCipher, acc: m.InstagramAccount,
     except CryptoError as e:
         return _mark_failure(db, acc, "credential", f"Stored credential unreadable ({e}). Reconnect Instagram.")
 
-    graph = graph_factory(token)
+    graph = graph_for(graph_factory, acc.connection.provider, token)
     try:
         info = graph.get_account(acc.ig_user_id)
         media = list(graph.iter_media(acc.ig_user_id, TEST_MEDIA_LIMIT))

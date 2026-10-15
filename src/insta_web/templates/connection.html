@@ -1,25 +1,35 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Meta connection: {{ conn.fb_user_name or conn.fb_user_id }}</h1>
-<p><span class="pill {{ conn.status }}">{{ conn.status.replace('_', ' ') }}</span>
-<span class="small muted">Granted: {{ conn.granted_permissions | join(', ') or 'none' }}</span></p>
-{% if conn.missing_permissions %}
-<div class="flash error">Missing required permissions: <strong>{{ conn.missing_permissions | join(', ') }}</strong>.
-Reconnect and approve every requested permission. <a href="/connect/meta">Reconnect Instagram</a></div>
-{% endif %}
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Meta connection · Instagram Reporting{% endblock %}
+{% block crumbs %}<a href="/">Accounts</a><span class="sep">/</span><span class="here">Meta connection</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">{{ 'Instagram Login connection' if conn.provider == 'instagram' else 'Facebook Login connection' }}</div>
+    <h1 class="page-title">{{ conn.fb_user_name or conn.fb_user_id }}</h1>
+    <p class="page-sub"><span class="pill {{ conn.status }}">{{ conn.status.replace('_', ' ') }}</span>
+    <span class="small muted" style="margin-left:6px">Granted: {{ conn.granted_permissions | join(', ') or 'none' }}</span></p>
+  </div>
 </div>
-<div class="card"><h2>Instagram accounts this authorization can reach</h2>
+{% if conn.missing_permissions %}
+<div class="callout error">{{ icon('alert') }}<div>Missing required permissions: <strong>{{ conn.missing_permissions | join(', ') }}</strong>.
+Reconnect and approve every requested permission. <a href="{{ '/connect/instagram' if conn.provider == 'instagram' else '/connect/meta' }}">Reconnect Instagram</a></div></div>
+{% endif %}
+
+<section class="section">
+<div class="section-head"><h2 class="section-title">Instagram accounts this authorization can reach</h2></div>
 {% if not discovered %}
-<p class="muted">No Instagram Professional accounts were found. Each account must be linked to a Facebook Page you have a task on, and that Page must be selected during login.</p>
+<div class="empty"><strong>No accounts found</strong>{% if conn.provider == 'instagram' %}Instagram did not return an account for this login. Connect again from Connect Instagram.{% else %}No Instagram Professional accounts were found. Each account must be linked to a Facebook Page you have a task on, and that Page must be selected during login. Accounts without a Facebook Page can use <a href="/connect">Sign in with Instagram</a> instead.{% endif %}</div>
 {% elif not clients %}
-<p>Create a <a href="/clients">client and brand</a> first, then come back to this page.</p>
+<div class="callout info">{{ icon('info') }}<div>{% if user.role in ('ADMIN', 'STUDIO_MANAGER') %}Create a <a href="/clients">client and brand</a> first, then come back to this page.{% else %}You are not assigned to any client yet. Ask an admin or your studio manager to add you to the client these accounts belong to, then come back to this page.{% endif %}</div></div>
 {% else %}
 <form method="post" action="/connections/{{ conn.id }}/select"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-<div style="overflow-x:auto"><table>
-<tr><th>Connect</th><th>Account</th><th>Facebook Page</th><th>Client / brand</th><th>Assign to</th></tr>
+<div class="table-wrap"><table>
+<thead><tr><th>Connect</th><th>Account</th><th>{{ 'Connected via' if conn.provider == 'instagram' else 'Facebook Page' }}</th><th>Client / brand</th><th>Assign to</th></tr></thead>
+<tbody>
 {% for d in discovered %}{% set ex = existing.get(d.ig_user_id) %}
 <tr>
 <td>{% if ex and not can_view(ex.client_id) %}<span class="muted small">connected by another team</span>{% else %}<input type="checkbox" name="select_{{ d.id }}" aria-label="Connect @{{ d.ig_username }}" {% if ex %}checked{% endif %}>{% endif %}</td>
-<td><strong>@{{ d.ig_username }}</strong><div class="muted small">{{ d.ig_user_id }}</div>{% if ex and can_view(ex.client_id) %}<div class="small">already connected</div>{% endif %}</td>
+<td><strong>@{{ d.ig_username }}</strong><span class="sub mono">{{ d.ig_user_id }}</span>{% if ex and can_view(ex.client_id) %}<span class="pill active" style="margin-top:4px">already connected</span>{% endif %}</td>
 <td>{{ d.page_name }}</td>
 <td><select name="brand_{{ d.id }}"><option value="">Choose...</option>
 {% for c in clients %}<optgroup label="{{ c.name }}">{% for b in c.brands %}<option value="{{ b.id }}" {% if ex and ex.brand_id == b.id %}selected{% endif %}>{{ c.name }} / {{ b.name }}</option>{% endfor %}</optgroup>{% endfor %}
@@ -29,10 +39,11 @@ Reconnect and approve every requested permission. <a href="/connect/meta">Reconn
 </select></td>
 </tr>
 {% endfor %}
+</tbody>
 </table></div>
-<p><button class="btn">Connect selected accounts</button></p>
-<p class="small muted">Only ticked accounts are stored. The assignee must have access to the chosen client.</p>
+<div class="form-row" style="margin-top:16px;align-items:center"><button class="btn">Connect selected accounts</button>
+<span class="small muted">Only ticked accounts are stored. The assignee must have access to the chosen client.</span></div>
 </form>
 {% endif %}
-</div>
+</section>
 {% endblock %}

@@ -1,23 +1,35 @@
-{% extends "base.html" %}{% block content %}
-<div class="card">
-<h1>Apply run #{{ run.id }}: {{ run.status }}</h1>
-<p class="small muted">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }} &middot;
-started {{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}{% if run.finished_at %}, finished {{ run.finished_at.strftime('%H:%M:%S') }}{% endif %}
-&middot; <a href="/plans/{{ run.plan_id }}">preview #{{ run.plan_id }}</a></p>
-{% if run.error_summary %}<div class="flash error">{{ run.error_summary }}</div>{% endif %}
-<p class="small">{% for k, v in run.counts.items() %}{% if v %}{{ k.replace('_', ' ') }}: <strong>{{ v }}</strong> &middot; {% endif %}{% endfor %}</p>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Apply run #{{ run.id }} · Instagram Reporting{% endblock %}
+{% block crumbs %}<a href="/sources">Sheets</a><span class="sep">/</span><a href="/plans/{{ run.plan_id }}">Preview #{{ run.plan_id }}</a><span class="sep">/</span><span class="here">Apply run #{{ run.id }}</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</div>
+    <h1 class="page-title">Apply run #{{ run.id }}: {{ run.status }}</h1>
+    <p class="page-sub">Started {{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}{% if run.finished_at %}, finished {{ run.finished_at.strftime('%H:%M:%S') }}{% endif %}
+    &middot; <a href="/plans/{{ run.plan_id }}">preview #{{ run.plan_id }}</a></p>
+  </div>
 </div>
-<div class="card"><h2>Write ledger</h2>
-{% if entries %}<div style="overflow-x:auto"><table>
-<tr><th>Cell</th><th>Before</th><th>Written</th><th>Read back</th><th>Status</th></tr>
+{% if run.error_summary %}<div class="callout error">{{ icon('alert') }}<div>{{ run.error_summary }}</div></div>{% endif %}
+{% set shown = run.counts.items() | selectattr('1') | list %}
+{% if shown %}
+<div class="stats">
+{% for k, v in shown %}<div class="stat"><div class="label">{{ k.replace('_', ' ') }}</div><div class="value">{{ v }}</div></div>{% endfor %}
+</div>
+{% endif %}
+<section class="section">
+<div class="section-head"><h2 class="section-title">Write ledger</h2><span class="meta">Every cell is recorded before writing and read back afterwards.</span></div>
+{% if entries %}<div class="table-wrap"><table>
+<thead><tr><th>Cell</th><th>Before</th><th>Written</th><th>Read back</th><th>Status</th></tr></thead>
+<tbody>
 {% for e in entries %}<tr class="small">
-<td>{{ e.cell }}</td>
-<td>{% if e.value_before is not none %}{{ e.value_before }}{% else %}<span class="muted">blank</span>{% endif %}</td>
-<td>{{ e.new_value }}</td>
-<td>{{ e.read_back if e.read_back is not none else '' }}</td>
+<td class="mono" style="color:var(--ink)">{{ e.cell }}</td>
+<td class="num">{% if e.value_before is not none %}{{ e.value_before }}{% else %}<span class="muted">blank</span>{% endif %}</td>
+<td class="num"><strong>{{ e.new_value }}</strong></td>
+<td class="num">{{ e.read_back if e.read_back is not none else '' }}</td>
 <td><span class="pill {{ 'run-success' if e.status in ('verified', 'already_present') else 'run-partial' }}">{{ e.status.replace('_', ' ') }}</span>
-{% if e.detail %}<div class="muted">{{ e.detail }}</div>{% endif %}</td>
-</tr>{% endfor %}</table></div>
-{% else %}<p class="muted">No cells were processed in this run.</p>{% endif %}
-</div>
+{% if e.detail %}<span class="sub">{{ e.detail }}</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty"><strong>No cells processed</strong>No cells were processed in this run.</div>{% endif %}
+</section>
 {% endblock %}

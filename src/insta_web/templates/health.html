@@ -1,15 +1,32 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Health</h1>
-<p class="small muted">Problems detected from stored data: reconnections, token expiry,
-{% if is_admin %}worker cycles, {% endif %}failed runs (24 h), sheets with changed headers, and apply problems (7 days).
-{% if not is_admin %}Only your clients are shown.{% endif %}</p>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Health · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Health</span>{% endblock %}
+{% block content %}
+{% set n_err = alerts | selectattr('severity', 'equalto', 'error') | list | length %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Operations</div>
+    <h1 class="page-title">Health</h1>
+    <p class="page-sub">Problems detected from stored data: reconnections, token expiry,
+    {% if is_admin %}worker cycles, {% endif %}failed runs (24 h), sheets with changed headers, and apply problems (7 days).
+    {% if not is_admin %}Only your clients are shown.{% endif %}</p>
+  </div>
+</div>
 {% if alerts %}
-<table><tr><th>Severity</th><th>Issue</th><th></th></tr>
+<div class="stats">
+  <div class="stat"><div class="label">Open issues</div><div class="value">{{ alerts|length }}</div></div>
+  <div class="stat"><div class="label">Errors</div><div class="value{{ ' bad' if n_err else '' }}">{{ n_err }}</div></div>
+  <div class="stat"><div class="label">Warnings</div><div class="value{{ ' warn' if alerts|length - n_err else '' }}">{{ alerts|length - n_err }}</div></div>
+</div>
+<div class="table-wrap"><table>
+<thead><tr><th style="width:110px">Severity</th><th>Issue</th><th><span class="sr-only">Link</span></th></tr></thead>
+<tbody>
 {% for a in alerts %}<tr class="small">
 <td><span class="pill {{ 'error' if a.severity == 'error' else 'run-partial' }}">{{ a.severity }}</span></td>
 <td>{{ a.message }}</td>
-<td>{% if a.link %}<a href="{{ a.link }}">open</a>{% endif %}</td>
-</tr>{% endfor %}</table>
-{% else %}<p><span class="pill run-success">all clear</span> No problems detected.</p>{% endif %}
-</div>
+<td class="actions">{% if a.link %}<a href="{{ a.link }}">open</a>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+<div class="callout ok">{{ icon('check') }}<div><span class="pill run-success">all clear</span>&nbsp; No problems detected.</div></div>
+{% endif %}
 {% endblock %}

@@ -1,57 +1,92 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Reports</h1>
-<form method="get" action="/reports" class="grid">
-<input type="hidden" name="view" value="{{ view }}">
-<label class="small">Client<br><select name="client_id"><option value="">All</option>{% for c in clients %}<option value="{{ c.id }}" {% if f.client_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label>
-<label class="small">Brand<br><select name="brand_id"><option value="">All</option>{% for b in brands %}<option value="{{ b.id }}" {% if f.brand_id == b.id %}selected{% endif %}>{{ b.client.name }} / {{ b.name }}</option>{% endfor %}</select></label>
-<label class="small">Account<br><select name="account_id"><option value="">All</option>{% for a in accounts %}<option value="{{ a.id }}" {% if f.account_id == a.id %}selected{% endif %}>@{{ a.ig_username }}</option>{% endfor %}</select></label>
-<label class="small">Team member<br><select name="assignee_id"><option value="">All</option>{% for u in assignees %}<option value="{{ u.id }}" {% if f.assignee_id == u.id %}selected{% endif %}>{{ u.email }}</option>{% endfor %}</select></label>
-<label class="small">Content type<br><select name="content_type"><option value="">All</option>{% for t in types %}<option {% if f.content_type == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
-<label class="small">Published from<br><input type="date" name="date_from" value="{{ f.date_from or '' }}"></label>
-<label class="small">to<br><input type="date" name="date_to" value="{{ f.date_to or '' }}"></label>
-<div><br><button class="btn secondary">Apply filters</button></div>
-</form>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Reports · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Reports</span>{% endblock %}
+{% block content %}
 {% set qs = query | replace('view=posts', '') | replace('view=week', '') | replace('view=month', '') %}
-<p class="small" style="margin-top:10px">View:
-<a href="/reports?view=posts&{{ qs }}">{% if view == 'posts' %}<strong>Posts</strong>{% else %}Posts{% endif %}</a> &middot;
-<a href="/reports?view=week&{{ qs }}">{% if view == 'week' %}<strong>Weekly</strong>{% else %}Weekly{% endif %}</a> &middot;
-<a href="/reports?view=month&{{ qs }}">{% if view == 'month' %}<strong>Monthly</strong>{% else %}Monthly{% endif %}</a>
-&middot; Download CSV: <a href="/reports/posts.csv?{{ qs }}">posts</a> &middot;
-<a href="/reports/summary.csv?period=week&{{ qs }}">weekly</a> &middot; <a href="/reports/summary.csv?period=month&{{ qs }}">monthly</a></p>
-<p class="small muted"><span class="pill run-partial">provisional</span> {{ note }}
-7-day figures come only from genuine 7-day captures; "lifetime" figures are totals as of the latest capture, never gains.
-Periods use each post's publish date in its client's timezone.</p>
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Reporting</div>
+    <h1 class="page-title">Reports</h1>
+    <p class="page-sub">Per-post 7-day values and weekly or monthly summaries, by each post's publish date in its client's timezone.</p>
+  </div>
+  <div class="actions">
+    <a class="btn secondary sm" href="/reports/posts.csv?{{ qs }}">{{ icon('download') }}Posts CSV</a>
+    <a class="btn secondary sm" href="/reports/summary.csv?period=week&{{ qs }}">{{ icon('download') }}Weekly</a>
+    <a class="btn secondary sm" href="/reports/summary.csv?period=month&{{ qs }}">{{ icon('download') }}Monthly</a>
+  </div>
 </div>
 
+<form method="get" action="/reports" class="filters grid4" aria-label="Report filters">
+<input type="hidden" name="view" value="{{ view }}">
+<div class="field"><label for="f-client">Client</label><select id="f-client" name="client_id"><option value="">All</option>{% for c in clients %}<option value="{{ c.id }}" {% if f.client_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-brand">Brand</label><select id="f-brand" name="brand_id"><option value="">All</option>{% for b in brands %}<option value="{{ b.id }}" {% if f.brand_id == b.id %}selected{% endif %}>{{ b.client.name }} / {{ b.name }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-account">Account</label><select id="f-account" name="account_id"><option value="">All</option>{% for a in accounts %}<option value="{{ a.id }}" {% if f.account_id == a.id %}selected{% endif %}>@{{ a.ig_username }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-assignee">Team member</label><select id="f-assignee" name="assignee_id"><option value="">All</option>{% for u in assignees %}<option value="{{ u.id }}" {% if f.assignee_id == u.id %}selected{% endif %}>{{ u.email }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-type">Content type</label><select id="f-type" name="content_type"><option value="">All</option>{% for t in types %}<option {% if f.content_type == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></div>
+<div class="field date"><label for="f-from">Published from</label><input id="f-from" type="date" name="date_from" value="{{ f.date_from or '' }}"></div>
+<div class="field date"><label for="f-to">to</label><input id="f-to" type="date" name="date_to" value="{{ f.date_to or '' }}"></div>
+<div class="go"><button class="btn">{{ icon('filter') }}Apply filters</button>{% if qs.strip('&') %}<a class="btn secondary" href="/reports?view={{ view }}">Reset</a>{% endif %}</div>
+</form>
+
+<div class="section-head" style="margin-bottom:16px">
+  <nav class="segmented" aria-label="Report view">
+    <a href="/reports?view=posts&{{ qs }}" class="{{ 'on' if view == 'posts' }}"{% if view == 'posts' %} aria-current="page"{% endif %}>Posts</a>
+    <a href="/reports?view=week&{{ qs }}" class="{{ 'on' if view == 'week' }}"{% if view == 'week' %} aria-current="page"{% endif %}>Weekly</a>
+    <a href="/reports?view=month&{{ qs }}" class="{{ 'on' if view == 'month' }}"{% if view == 'month' %} aria-current="page"{% endif %}>Monthly</a>
+  </nav>
+  <span class="meta">{% if view == 'posts' %}{{ rows|length }} post(s){% else %}{{ summary|length }} row(s) from {{ rows|length }} post(s){% endif %}</span>
+</div>
+
+<div class="callout warn small">{{ icon('info') }}<div><span class="pill run-partial">provisional</span>&nbsp; {{ note }}
+7-day figures come only from genuine 7-day captures; "lifetime" figures are totals as of the latest capture, never gains.
+Periods use each post's publish date in its client's timezone.</div></div>
+
 {% if view == 'posts' %}
-<div class="card"><h2>Posts ({{ rows|length }})</h2>
-{% if rows %}<div style="overflow-x:auto"><table>
-<tr><th>Published</th><th>Account</th><th>Type</th><th>7-day values</th><th>Lifetime (as of)</th></tr>
+<section class="section">
+{% if rows %}<div class="table-wrap stack-sm"><table>
+<thead><tr><th>Published</th><th>Account</th><th>Type</th><th>7-day values</th><th>Lifetime (as of)</th></tr></thead>
+<tbody>
 {% for r in rows %}<tr class="small">
-<td>{{ r.published_local.strftime('%Y-%m-%d %H:%M') if r.published_local else 'unknown' }}<div class="muted">{{ r.timezone }}</div>
-{% if r.permalink %}<a href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.shortcode }}</a>{% else %}{{ r.shortcode }}{% endif %}</td>
-<td>@{{ r.account }}<div class="muted">{{ r.client }} / {{ r.brand }}</div><div class="muted">{{ r.assignee or 'unassigned' }}</div></td>
-<td>{{ r.content_type }}</td>
-<td>{% if r.seven_day_status == 'none' %}<span class="muted">none: {{ r.seven_day_reason }}</span>{% else %}
+<td class="nowrap"><span class="num">{{ r.published_local.strftime('%Y-%m-%d %H:%M') if r.published_local else 'unknown' }}</span><span class="sub">{{ r.timezone }}</span>
+{% if r.permalink %}<a class="mono" href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.shortcode }}</a>{% else %}<span class="mono">{{ r.shortcode }}</span>{% endif %}</td>
+<td data-label="Account"><strong>@{{ r.account }}</strong><span class="sub">{{ r.client }} / {{ r.brand }}</span><span class="sub">{{ r.assignee or 'unassigned' }}</span></td>
+<td data-label="Type"><span class="tag">{{ r.content_type }}</span></td>
+<td data-label="7-day values">{% if r.seven_day_status == 'none' %}<span class="muted">none: {{ r.seven_day_reason }}</span>{% else %}
 <span class="pill {{ 'run-success' if r.seven_day_status == 'on_time' else 'run-partial' }}">{{ r.seven_day_status.replace('_', ' ') }}</span> <span class="muted">{{ r.seven_day_reason }}</span>
 <div class="metrics">{% for k in metrics %}<span>{{ labels[k] }}: {% if r.seven_day[k] is not none %}<strong>{{ r.seven_day[k] | metric }}</strong>{% else %}<span class="muted">missing</span>{% endif %}</span>{% endfor %}</div>{% endif %}</td>
-<td>{% if r.lifetime_as_of %}<div class="muted">as of {{ r.lifetime_as_of.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+<td data-label="Lifetime (as of)">{% if r.lifetime_as_of %}<span class="muted">as of {{ r.lifetime_as_of.strftime('%Y-%m-%d %H:%M UTC') }}</span>
 <div class="metrics">{% for k in metrics %}{% if r.lifetime[k] is not none %}<span>{{ labels[k] }}: {{ r.lifetime[k] | metric }}</span>{% endif %}{% endfor %}</div>{% else %}<span class="muted">no capture yet</span>{% endif %}</td>
-</tr>{% endfor %}</table></div>
-{% else %}<p class="muted">No posts match these filters.</p>{% endif %}</div>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty"><strong>No posts</strong>No posts match these filters.</div>{% endif %}
+</section>
 {% else %}
-<div class="card"><h2>{{ 'Weekly' if view == 'week' else 'Monthly' }} summary</h2>
-{% if summary %}<div style="overflow-x:auto"><table>
-<tr><th>Period</th><th>Account</th><th>Posts</th><th>7-day (on time only)</th><th>Without 7-day</th><th>Lifetime totals (as of latest capture)</th></tr>
+<section class="section">
+{% if summary %}
+{% set charted = summary | selectattr('7d_views_total', 'ne', none) | list %}
+{% if charted %}{% set top = charted | map(attribute='7d_views_total') | max %}
+<div class="panel" style="margin-bottom:16px"><div class="panel-body">
+<div class="section-head" style="margin-bottom:10px"><h2 class="section-title">7-day {{ labels['views'] }} by {{ 'week' if view == 'week' else 'month' }}</h2><span class="meta">on-time captures only</span></div>
+<div class="bars">
+{% for s in charted[:12] %}<div class="bar-row"><span class="muted nowrap" title="@{{ s.account }}">{{ s.period_start }} &middot; @{{ s.account }}</span>
+<div class="track"><div class="fill" style="width:{{ ((s['7d_views_total'] / top * 100) if top else 0) | round(1) }}%"></div></div>
+<span class="val">{{ s['7d_views_total'] | metric }}</span></div>{% endfor %}
+</div>
+{% if charted|length > 12 %}<p class="note" style="margin:10px 0 0">Showing the first 12 of {{ charted|length }} rows; the table below lists all.</p>{% endif %}
+</div></div>
+{% endif %}
+<div class="table-wrap stack-sm"><table>
+<thead><tr><th>Period</th><th>Account</th><th>Posts</th><th>7-day (on time only)</th><th>Without 7-day</th><th>Lifetime totals (as of latest capture)</th></tr></thead>
+<tbody>
 {% for s in summary %}<tr class="small">
-<td>{{ s.period_start }}{% if view == 'week' %}<div class="muted">week from Monday</div>{% endif %}</td>
-<td>@{{ s.account }}<div class="muted">{{ s.client }} / {{ s.brand }}</div></td>
-<td>{{ s.posts }}</td>
-<td>{{ s.posts_with_on_time_7d }} post(s)
+<td class="nowrap"><span class="num">{{ s.period_start }}</span>{% if view == 'week' %}<span class="sub">week from Monday</span>{% endif %}</td>
+<td data-label="Account"><strong>@{{ s.account }}</strong><span class="sub">{{ s.client }} / {{ s.brand }}</span></td>
+<td class="num" data-label="Posts">{{ s.posts }}</td>
+<td data-label="7-day (on time only)">{{ s.posts_with_on_time_7d }} post(s)
 <div class="metrics">{% for k in ['views', 'reach', 'total_interactions'] %}{% if s['7d_' ~ k ~ '_total'] is not none %}<span>{{ labels[k] }}: total <strong>{{ s['7d_' ~ k ~ '_total'] | metric }}</strong>, avg {{ s['7d_' ~ k ~ '_avg'] | metric }}{% if s['7d_' ~ k ~ '_posts_missing'] %} ({{ s['7d_' ~ k ~ '_posts_missing'] }} missing){% endif %}</span>{% endif %}{% endfor %}</div></td>
-<td>{{ s.posts_without_7d }}{% if s.posts_with_late_7d_only %}<div class="muted">+ {{ s.posts_with_late_7d_only }} late only</div>{% endif %}</td>
-<td class="muted">{% for k in ['views', 'reach', 'total_interactions'] %}{% if s['lifetime_' ~ k ~ '_total_as_of_latest'] is not none %}{{ labels[k] }} {{ s['lifetime_' ~ k ~ '_total_as_of_latest'] | metric }}{% if not loop.last %} &middot; {% endif %}{% endif %}{% endfor %}</td>
-</tr>{% endfor %}</table></div>
-{% else %}<p class="muted">No posts match these filters.</p>{% endif %}</div>
+<td class="num" data-label="Without 7-day">{{ s.posts_without_7d }}{% if s.posts_with_late_7d_only %}<span class="sub">+ {{ s.posts_with_late_7d_only }} late only</span>{% endif %}</td>
+<td class="muted" data-label="Lifetime totals">{% for k in ['views', 'reach', 'total_interactions'] %}{% if s['lifetime_' ~ k ~ '_total_as_of_latest'] is not none %}{{ labels[k] }} {{ s['lifetime_' ~ k ~ '_total_as_of_latest'] | metric }}{% if not loop.last %} &middot; {% endif %}{% endif %}{% endfor %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty"><strong>No posts</strong>No posts match these filters.</div>{% endif %}
+</section>
 {% endif %}
 {% endblock %}

@@ -1,7 +1,16 @@
-{% extends "base.html" %}{% block content %}
-<div class="card"><h1>Instagram connection is not configured</h1>
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Connect Instagram · Instagram Reporting{% endblock %}
+{% block crumbs %}<span class="here">Connect Instagram</span>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Setup required</div>
+    <h1 class="page-title">{{ 'Sign in with Instagram is not configured' if provider == 'instagram' else 'Instagram connection is not configured' }}</h1>
+  </div>
+</div>
+<div class="panel" style="max-width:720px"><div class="panel-body">
 <p>The server is missing these settings in <code>.env</code> (values are never shown here):</p>
 <ul>{% for p in problems %}<li><code>{{ p }}</code></li>{% endfor %}</ul>
-<p class="muted">See <code>docs/WEB_APP_SETUP.md</code> for how to add them.</p>
-</div>
+<p class="muted small" style="margin:12px 0 0">See <code>docs/WEB_APP_SETUP.md</code> for how to add them.{% if provider == 'instagram' %} Accounts linked to a Facebook Page can still be connected with <a href="/connect">Facebook Login</a>.{% endif %}</p>
+</div></div>
 {% endblock %}

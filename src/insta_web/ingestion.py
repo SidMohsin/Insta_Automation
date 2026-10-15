@@ -25,6 +25,7 @@ from insta_sync.meta_client import MEDIA_METRICS
 
 from . import models as m
 from .db import as_utc, utcnow
+from .meta_connector import graph_for
 from .security import CryptoError, TokenCipher, redact
 
 log = logging.getLogger("insta_web.ingestion")
@@ -215,6 +216,7 @@ def collect_media_metrics(db: Session, run: m.SyncRun, media: m.Media, item: dic
 # ---------------------------------------------------------------- orchestration
 TRIGGER_SCHEDULED_DAILY = "scheduled_daily"
 TRIGGER_SCHEDULED_MILESTONE = "scheduled_milestone"
+TRIGGER_HOURLY_TEST = "hourly_test"  # test-only refresh of posts linked in the hourly test sheet
 RUN_STALE_AFTER = timedelta(hours=6)  # a "running" run older than this was interrupted
 
 
@@ -352,7 +354,7 @@ def _graph_or_finish(db, cipher, account, run, graph_factory):
         db.add(m.RunError(run_id=run.id, stage="account", kind="credential", message=str(e)))
         _finish(db, run, m.RUN_FAILED, f"Stored credential unreadable ({e}). Reconnect Instagram.")
         return None
-    return graph_factory(token)
+    return graph_for(graph_factory, account.connection.provider, token)
 
 
 def _ingest(db, cipher, account, run, graph_factory, max_media, clock, progress=None):

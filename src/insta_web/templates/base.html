@@ -1,69 +1,69 @@
-<!doctype html>
+{% from "_icons.html" import icon %}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Instagram Reporting{% endblock %}</title>
+<title>{% block title %}{% if title %}{{ title }} · {% endif %}Instagram Reporting{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;550;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+<link rel="stylesheet" href="/static/app.css">
 <script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous" defer></script>
-<style>
-:root{--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#5f6b7a;--line:#e3e6eb;--accent:#2f5bea;
---ok:#1f7a4d;--okbg:#e7f5ee;--warn:#8a5a00;--warnbg:#fff4dc;--err:#b42318;--errbg:#fdecea}
-*{box-sizing:border-box}
-body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--card);border-bottom:1px solid var(--line)}
-.bar{max-width:1080px;margin:0 auto;padding:12px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.bar strong{margin-right:auto}
-.bar a{color:var(--text);text-decoration:none}
-.bar a:hover{color:var(--accent)}
-main{max-width:1080px;margin:24px auto;padding:0 16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:18px}
-h1{font-size:22px;margin:0 0 14px}
-h2{font-size:17px;margin:0 0 10px}
-.muted{color:var(--muted)}
-.small{font-size:13px}
-table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.btn{display:inline-block;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:7px;padding:7px 13px;font:inherit;cursor:pointer;text-decoration:none}
-.btn.secondary{background:#fff;color:var(--accent)}
-.btn.link{border:none;background:none;color:var(--accent);padding:0}
-input,select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:100%}
-form.inline{display:inline}
-.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600;background:var(--errbg);color:var(--err)}
-.pill.active{background:var(--okbg);color:var(--ok)}
-.pill.needs_reauth,.pill.missing_permissions,.pill.permission_error,.pill.run-partial,.pill.run-running{background:var(--warnbg);color:var(--warn)}
-.pill.run-success{background:var(--okbg);color:var(--ok)}
-.pill.disabled{background:var(--line);color:var(--muted)}
-.flash{padding:10px 14px;border-radius:8px;margin-bottom:16px}
-.flash.ok{background:var(--okbg);color:var(--ok)}
-.flash.error{background:var(--errbg);color:var(--err)}
-.banner{background:var(--warnbg);color:var(--warn);text-align:center;padding:6px;font-size:13px}
-.metrics{display:flex;flex-wrap:wrap;gap:4px 14px}
-.metrics span{white-space:nowrap}
-.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
-.err{color:var(--err)}
-@media (max-width:640px){td,th{padding:7px 4px}}
-</style>
 </head>
 <body>
-{% if settings.dev_login_enabled %}<div class="banner">Development mode: development login is enabled. Not for production use.</div>{% endif %}
-<header><div class="bar">
-<strong>Instagram Reporting</strong>
 {% if user %}
-<a href="/">Accounts</a>
-<a href="/clients">Clients</a>
-<a href="/connect/meta">Connect Instagram</a>
-<a href="/sources">Sheets</a>
-<a href="/reports">Reports</a>
-<a href="/health">Health</a>
-<a href="/audit">Audit</a>
-<span class="muted small">{{ user.email }} &middot; {{ user.role }}</span>
-<form class="inline" method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link">Sign out</button></form>
-{% endif %}
-</div></header>
-<main>
-{% if flash %}<div class="flash {{ flash.kind }}">{{ flash.text }}</div>{% endif %}
-{% block content %}{% endblock %}
+{% macro nav(href, label, ico, match) -%}
+{%- set p = request.url.path -%}
+{%- set on = (p == '/' or p.startswith('/accounts') or p.startswith('/connections')) if href == '/' else (p == href or p.startswith(match or href)) -%}
+<a href="{{ href }}"{% if on %} class="active" aria-current="page"{% endif %}>{{ icon(ico) }}<span>{{ label }}</span></a>
+{%- endmacro %}
+<div class="shell">
+<aside class="sidebar" id="sidebar" aria-label="Primary">
+  <a class="brand" href="/"><span class="brand-mark">IR</span><span class="brand-name">Instagram Reporting<small>Insights &amp; client sheets</small></span></a>
+  <nav class="nav">
+    <div class="nav-label">Workspace</div>
+    {{ nav('/', 'Accounts', 'overview') }}
+    {{ nav('/reports', 'Reports', 'reports') }}
+    {{ nav('/clients', 'Clients', 'clients') }}
+    {{ nav('/sources', 'Sheets', 'sheet', ('/sources', '/plans', '/applies')) }}
+    <div class="nav-label">Operations</div>
+    {{ nav('/health', 'Health', 'health') }}
+    {{ nav('/audit', 'Audit', 'audit') }}
+    {{ nav('/connect', 'Connect Instagram', 'link', '/connect/') }}
+    {% if user.role == 'ADMIN' %}{{ nav('/users', 'Users', 'users') }}{% endif %}
+  </nav>
+  <div class="sidebar-foot">
+    <div class="userbox">
+      <a href="/account" class="avatar" title="Your account" aria-label="Your account">{{ user.email[:2] }}</a>
+      <a class="who" href="/account" style="color:inherit;text-decoration:none"><div title="{{ user.email }}">{{ user.email }}</div><span>{{ user.role.replace('_', ' ') }}</span></a>
+      <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn icon" title="Sign out" aria-label="Sign out">{{ icon('logout') }}</button></form>
+    </div>
+  </div>
+</aside>
+<div class="scrim" onclick="document.body.classList.remove('nav-open')"></div>
+<div class="main">
+  {% if settings.dev_login_enabled %}<div class="devbar"><b>Development mode</b> &middot; development login is enabled. Not for production use.</div>{% endif %}
+  <header class="topbar">
+    <button class="btn icon menu-btn" type="button" aria-label="Open navigation" aria-controls="sidebar"
+            onclick="document.body.classList.toggle('nav-open')">{{ icon('menu') }}</button>
+    <div class="crumbs">{% block crumbs %}<span class="here">{{ title or 'Instagram Reporting' }}</span>{% endblock %}</div>
+    <div class="right">{% block topbar_actions %}{% endblock %}</div>
+  </header>
+  <main class="content" id="main">
+    {% if flash %}<div class="flash {{ flash.kind }}" role="status">{{ icon('check' if flash.kind == 'ok' else 'alert') }}<div>{{ flash.text }}</div></div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+</div>
+{% else %}
+{% if settings.dev_login_enabled %}<div class="devbar"><b>Development mode</b> &middot; development login is enabled. Not for production use.</div>{% endif %}
+<main class="auth" id="main">
+  <div class="auth-card">
+    <a class="brand" href="/"><span class="brand-mark">IR</span><span class="brand-name">Instagram Reporting<small>Insights &amp; client sheets</small></span></a>
+    {% if flash %}<div class="flash {{ flash.kind }}" role="status">{{ icon('check' if flash.kind == 'ok' else 'alert') }}<div>{{ flash.text }}</div></div>{% endif %}
+    {{ self.content() }}
+  </div>
 </main>
+{% endif %}
 </body>
 </html>

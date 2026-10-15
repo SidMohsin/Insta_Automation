@@ -28,6 +28,7 @@ from sqlalchemy import select, update
 from . import audit
 from . import ingestion as ing
 from . import models as m
+from . import services as svc
 from .db import as_utc, utcnow
 from .milestones import due_media
 from .security import CryptoError, TokenCipher, redact
@@ -154,7 +155,7 @@ def process_account(db, cipher, acc: m.InstagramAccount, graph_factory, settings
 
 # ---------------------------------------------------------------- cycle
 def run_cycle(session_factory, settings, graph_factory, *, holder: str | None = None, now=None,
-              clock=None):
+              clock=None, instagram_oauth=None, sheets_factories=None):
     """One pass over all accounts. Returns the WorkerCycle, or None if another worker
     holds the lease. Never raises for a single account's failure. If the lease is lost
     mid-cycle the cycle stops ('aborted') without touching the new owner's lease.
@@ -182,6 +183,20 @@ def run_cycle(session_factory, settings, graph_factory, *, holder: str | None = 
                 cycle.status, cycle.error_summary, cycle.finished_at = "failed", str(e), clock()
                 db.commit()
                 return cycle
+
+            # Instagram Login tokens are renewed before they can expire (Facebook ones cannot be).
+            ig_oauth = instagram_oauth
+            if ig_oauth is None and settings.instagram_login_configured:
+                from .meta_connector import InstagramOAuth
+                ig_oauth = InstagramOAuth(settings)
+            if ig_oauth is not None:
+                try:
+                    refreshed = svc.refresh_instagram_tokens(db, cipher, ig_oauth, clock())
+                    if any(refreshed.values()):
+                        log.info("Instagram token refresh: %s", refreshed)
+                except Exception as e:  # never let a refresh problem stop ingestion
+                    db.rollback()
+                    log.warning("Instagram token refresh skipped (%s)", type(e).__name__)
 
             outcomes = []
 
@@ -228,11 +243,37 @@ def run_cycle(session_factory, settings, graph_factory, *, holder: str | None = 
                 cycle.status = "completed"
             cycle.finished_at = clock()
             db.commit()
+            # TEST ONLY (off unless HOURLY_TEST_SHEET_ID is set): after the cycle result is saved, still
+            # under the lease. It records its own outcome and can never change the cycle's.
+            if not lost and settings.hourly_test_sheet_id:
+                run_hourly_test(db, cipher, settings, graph_factory, sheets_factories, clock())
+                db.refresh(cycle)  # a rolled-back hourly error must not leave the cycle expired
             return cycle
         finally:
             release_lock(db, holder)
     finally:
         db.close()
+
+
+def default_sheets_factories(settings):
+    from .sheet_inspect import SheetsReader
+    from .sheet_writer import SheetsWriter
+    return (lambda sid: SheetsReader(settings.google_service_account_file, sid),
+            lambda sid: SheetsWriter(settings.google_service_account_file, sid))
+
+
+def run_hourly_test(db, cipher, settings, graph_factory, sheets_factories, now):
+    """The test-only hourly sheet refresh. Never raises into the cycle."""
+    from . import hourly_test
+    reader_f, writer_f = sheets_factories or default_sheets_factories(settings)
+    try:
+        return hourly_test.run(db, cipher, settings, graph_factory, reader_f, writer_f, now)
+    except Exception as e:  # noqa: BLE001 - a test feature must not break the worker
+        db.rollback()
+        log.exception("Hourly test sync failed (%s)", type(e).__name__)
+        audit.record(db, "sheet.hourly_test_sync", actor_label="worker", outcome="failed",
+                     details={"spreadsheet_id": settings.hourly_test_sheet_id, "error": type(e).__name__})
+        return None
 
 
 def latest_cycles(db, limit: int = 10):

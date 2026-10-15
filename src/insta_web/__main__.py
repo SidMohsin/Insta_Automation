@@ -32,14 +32,14 @@ def run_worker(settings, *, once: bool, interval_minutes: int) -> int:
     import time
 
     from .db import make_engine, make_session_factory
-    from .meta_connector import GraphClient
+    from .meta_connector import default_graph_factories
     from .security import install_log_redaction
     from .worker import run_cycle
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     install_log_redaction()
     sf = make_session_factory(make_engine(settings.database_url))
-    factory = lambda token: GraphClient(token, settings.graph_version)  # noqa: E731
+    factory = default_graph_factories(settings)  # Facebook or Instagram Login per connection
     while True:
         cycle = run_cycle(sf, settings, factory)
         if cycle is None:
@@ -79,6 +79,40 @@ def set_role(settings, email: str | None, role: str | None) -> int:
                      details={"from": old, "to": role})
     print(f"{email}: {old} -> {role}")
     return 0
+
+
+def hourly_test_sync(settings) -> int:
+    """Run only the TEST-ONLY hourly sheet refresh once, under the worker lease (no overlap
+    with a scheduled cycle). Off unless HOURLY_TEST_SHEET_ID is set."""
+    import logging
+
+    from .db import make_engine, make_session_factory, utcnow
+    from .meta_connector import default_graph_factories
+    from .security import TokenCipher, install_log_redaction
+    from .worker import acquire_lock, default_holder, release_lock, run_hourly_test
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    install_log_redaction()
+    if not settings.hourly_test_sheet_id:
+        print("HOURLY_TEST_SHEET_ID is not set; the hourly test sync is off.")
+        return 0
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        holder = default_holder()
+        if not acquire_lock(db, holder, utcnow()):
+            print("A worker cycle is running; try again in a few minutes.")
+            return 1
+        try:
+            res = run_hourly_test(db, TokenCipher(settings.token_encryption_key), settings,
+                                  default_graph_factories(settings), None, utcnow())
+        finally:
+            release_lock(db, holder)
+    if res is None:
+        print("Hourly test sync failed; see the log and the audit entry.")
+        return 1
+    print(f"Hourly test sync: {res.status} | sheet {res.spreadsheet_id} | tab {res.tab!r} {res.detail}")
+    for r in res.rows:
+        print(f"  row {r.row} {r.shortcode}: {r.status} {r.values} {r.detail}")
+    return 0 if res.status in ("completed", "off") else 1
 
 
 def unlink_identity(settings, email: str | None) -> int:
@@ -127,8 +161,11 @@ def check_config(env_file=None) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="insta_web")
-    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity"])
+    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity",
+                                       "hourly-test-sync"])
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--ssl-certfile", help="serve: TLS certificate (local HTTPS for OAuth redirect URIs)")
+    p.add_argument("--ssl-keyfile", help="serve: TLS private key for --ssl-certfile")
     p.add_argument("--once", action="store_true", help="worker: run one cycle and exit (for Task Scheduler)")
     p.add_argument("--interval-minutes", type=int, default=60, help="worker: minutes between cycles")
     p.add_argument("--email", help="set-role: user email")
@@ -158,11 +195,17 @@ def main(argv=None) -> int:
         return set_role(settings, args.email, args.role)
     if args.command == "unlink-identity":
         return unlink_identity(settings, args.email)
+    if args.command == "hourly-test-sync":
+        return hourly_test_sync(settings)
 
     import uvicorn
     from .app import create_app
     # Loopback only: this slice is for local development.
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port)
+    if bool(args.ssl_certfile) != bool(args.ssl_keyfile):
+        print("--ssl-certfile and --ssl-keyfile must be given together.", file=sys.stderr)
+        return 2
+    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port,
+                ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile)
     return 0
 
 

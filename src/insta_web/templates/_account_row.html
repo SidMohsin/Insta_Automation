@@ -1,38 +1,41 @@
 <tr id="acc-{{ a.id }}">
-<td><strong>@{{ a.ig_username or a.ig_user_id }}</strong><div class="muted small">{{ a.ig_user_id }}</div></td>
-<td>{{ a.client.name }}<div class="muted small">{{ a.brand.name }}</div></td>
-<td>{{ a.assigned_user.email if a.assigned_user else "Unassigned" }}</td>
 <td>
-{% if not a.enabled %}<span class="pill disabled">disabled</span><div class="small muted">Not ingested by the worker.</div>{% endif %}
-<span class="pill {{ a.status }}">{{ a.status.replace('_', ' ') }}</span>
-{% if a.last_error %}<div class="small err">{{ a.last_error }}</div>{% endif %}
-{% if a.status in ('needs_reauth', 'missing_permissions') %}<div><a class="btn secondary small" href="/connect/meta">Reconnect Instagram</a></div>{% endif %}
+  <div class="handle"><span class="avatar" aria-hidden="true">{{ (a.ig_username or 'ig')[:2] }}</span>
+  <div><strong>@{{ a.ig_username or a.ig_user_id }}</strong><span class="sub mono">{{ a.ig_user_id }}</span></div></div>
 </td>
-<td class="small">
+<td data-label="Client / brand">{{ a.client.name }}<span class="sub">{{ a.brand.name }}</span></td>
+<td data-label="Assigned to">{% if a.assigned_user %}<span class="small">{{ a.assigned_user.email }}</span>{% else %}<span class="small muted">Unassigned</span>{% endif %}</td>
+<td data-label="Status">
+  <div class="form-row" style="gap:6px">{% if not a.enabled %}<span class="pill disabled">disabled</span>{% endif %}<span class="pill {{ a.status }}">{{ a.status.replace('_', ' ') }}</span></div>
+  {% if not a.enabled %}<span class="sub">Not ingested by the worker.</span>{% endif %}
+  {% if a.last_error %}<div class="small err" style="margin-top:4px">{{ a.last_error }}</div>{% endif %}
+  {% if a.status in ('needs_reauth', 'missing_permissions') %}<div style="margin-top:8px"><a class="btn secondary sm" href="{{ '/connect/instagram' if a.connection.provider == 'instagram' else '/connect/meta' }}">Reconnect Instagram</a></div>{% endif %}
+</td>
+<td class="small" data-label="Latest test result">
 {% if r and r.ok %}
-<div class="muted">{{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
-<div>followers: {{ r.payload.followers_count if r.payload.followers_count is not none else "n/a" }} &middot; media: {{ r.payload.media_count if r.payload.media_count is not none else "n/a" }}</div>
+<div class="muted">Tested {{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+<div>followers <strong class="num">{{ r.payload.followers_count if r.payload.followers_count is not none else "n/a" }}</strong> &middot; media <strong class="num">{{ r.payload.media_count if r.payload.media_count is not none else "n/a" }}</strong></div>
 {% set lm = r.payload.latest_media %}
 {% if lm %}
-<div>Latest {{ lm.media_product_type or "media" }}{% if lm.permalink %} &middot; <a href="{{ lm.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}</div>
+<div style="margin-top:4px">Latest {{ lm.media_product_type or "media" }}{% if lm.permalink %} &middot; <a href="{{ lm.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}</div>
 <div class="metrics">{% for k, v in lm.metrics.items() %}<span>{{ k }}: <strong>{{ v }}</strong></span>{% endfor %}</div>
 {% if lm.missing %}<div class="muted">not returned: {{ lm.missing | join(', ') }}</div>{% endif %}
 {% else %}<div class="muted">No media found.</div>{% endif %}
 {% elif r %}
 <div class="err">Failed {{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }} ({{ r.error_kind }})</div>
 {% else %}<span class="muted">Not tested yet</span>{% endif %}
-<div style="margin-top:6px">{% include "_run_summary.html" %}</div>
+<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)">{% include "_run_summary.html" %}</div>
 </td>
-<td>
+<td class="actions">
 {% if a.enabled %}
 <form method="post" action="/accounts/{{ a.id }}/test" hx-post="/accounts/{{ a.id }}/test" hx-target="#acc-{{ a.id }}" hx-swap="outerHTML">
-<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary">Test fetch</button>
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary sm">Test fetch</button>
 </form>
 {% endif %}
-<div style="margin-top:6px"><a class="small" href="/accounts/{{ a.id }}/media">Media &amp; ingestion</a></div>
+<div style="margin-top:8px"><a class="small" href="/accounts/{{ a.id }}/media">Media &amp; ingestion</a></div>
 {% if can_toggle %}
 <form method="post" action="/accounts/{{ a.id }}/{{ 'disable' if a.enabled else 'enable' }}" style="margin-top:6px">
-<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small">{{ 'Disable' if a.enabled else 'Enable' }}</button>
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small{{ ' danger-link' if a.enabled else '' }}">{{ 'Disable' if a.enabled else 'Enable' }}</button>
 </form>
 {% endif %}
 </td>
