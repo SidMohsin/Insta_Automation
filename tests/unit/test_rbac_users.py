@@ -93,6 +93,7 @@ def test_admin_changes_roles_but_not_their_own(world):
 
 def test_deactivation_ends_sessions_and_blocks_google_sign_in(world):
     admin, csrf = signed_in(world, "admin@x.com", "ADMIN")
+    admin.post("/users", data={"csrf_token": csrf, "email": f"alice@{DOMAIN}", "role": "CREATOR"})  # admin adds her
     alice = TestClient(world["app"])
     google_flow(world, alice, good_claims)
     assert alice.get("/").status_code == 200

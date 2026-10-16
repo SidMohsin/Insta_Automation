@@ -16,7 +16,7 @@ for several servers (needs a driver and a test run; untested today).
 | Input | Where it goes |
 |---|---|
 | Server (SSH access) and a domain, e.g. `reporting.yourcompany.com` (DNS A record) | `deploy/Caddyfile` |
-| Google Workspace domain; OAuth client (Web, consent screen **Internal**) with redirect `https://<domain>/auth/google/callback` | `GOOGLE_OIDC_*`, `GOOGLE_WORKSPACE_DOMAIN`, `GOOGLE_REDIRECT_URI` |
+| Google sign-in client (Web application, any Google Cloud project; consent screen **External**, or **Internal** inside the company's Workspace organization) with redirect `https://<domain>/auth/google/callback`. Sign-in is invite-only; `GOOGLE_WORKSPACE_DOMAIN` is optional | `GOOGLE_OIDC_*`, `GOOGLE_WORKSPACE_DOMAIN`, `GOOGLE_REDIRECT_URI` |
 | Meta app redirect URIs: Facebook Login `https://<domain>/auth/meta/callback`; Instagram Login `https://<domain>/auth/instagram/callback`; deauthorize/data-deletion callbacks `https://<domain>/meta/deauthorize`, `https://<domain>/meta/data-deletion` | Meta App Dashboard + `.env` |
 | App Review / Advanced Access + Business Verification, only for Instagram accounts the agency does not own or manage | Meta |
 | Google Chat space for alerts, with an incoming webhook (Workspace admin must allow webhooks) | `ALERT_WEBHOOK_URL` |
@@ -40,7 +40,8 @@ cp deploy/systemd/* /etc/systemd/system/ && systemctl daemon-reload
 systemctl enable --now insta-web insta-worker.timer insta-backup.timer insta-healthcheck.timer
 cp deploy/Caddyfile /etc/caddy/Caddyfile   # set the domain; then: systemctl reload caddy
 ```
-Then: sign in with Google, `python -m insta_web set-role --email you@domain --role ADMIN` once,
+Then add the first admin before anyone signs in (sign-in is invite-only):
+`sudo -u insta .venv/bin/python -m insta_web add-user --email you@example.com --role ADMIN`, sign in with Google,
 add users on **Users**, give client access, reconnect Instagram (production redirect URIs).
 Send each employee [EMPLOYEE_GUIDE.md](EMPLOYEE_GUIDE.md) (first-time setup, in plain words).
 

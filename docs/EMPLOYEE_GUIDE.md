@@ -5,7 +5,8 @@ link in your sheet, and the views, reach and other numbers appear on their own, 
 day. You do this setup once per sheet; it takes about 15 minutes.
 
 ## Before you start
-- Your **company Google account**. Your admin must have added you to the app.
+- The **Google account** your admin added to the app (your company account if you have one).
+  You cannot sign in until the admin has added that exact email.
 - The **Instagram account** you report on. It must be a professional account (Business or Creator),
   and you need to be able to log in to it.
 - The **Google Sheet** you keep. It needs a column with the post links (the *post-link column*).
@@ -13,8 +14,10 @@ day. You do this setup once per sheet; it takes about 15 minutes.
   send passwords, keys or "secret" links in chat or email.
 
 ## 1. Sign in
-Open the app's address (your admin sends it) → **Sign in with Google** → choose your company account.
-*"Not allowed" or no clients shown?* Your admin has not added you yet, or has not given you a client.
+Open the app's address (your admin sends it) → **Sign in with Google** → choose the account your
+admin added.
+*"This Google account has not been added"?* Ask your admin to add that exact email.
+*Signed in but nothing shown?* Your admin has not given you access to a client yet.
 
 ## 2. Connect Instagram (once per Instagram account)
 Left menu **Connect Instagram** → **Sign in with Instagram** → log in to the Instagram account →

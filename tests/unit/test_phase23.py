@@ -121,6 +121,14 @@ def member(w, email, client_key):
         db.commit()
 
 
+def invite(w, *emails, role="CREATOR"):
+    """Sign-in is invite-only: an admin adds the email first (Users page / add-user)."""
+    with w["sf"]() as db:
+        for e in emails:
+            db.add(m.User(email=e, role=role))
+        db.commit()
+
+
 def google_flow(w, client, claims_fn):
     start = client.get("/auth/google/start", follow_redirects=False)
     assert start.status_code == 303
@@ -140,7 +148,8 @@ def test_google_start_builds_standard_request(world):
     assert len(qs["state"][0]) > 30 and len(qs["nonce"][0]) > 30 and "gsecret" not in r.headers["location"]
 
 
-def test_google_login_success_creates_creator_without_client_access(world):
+def test_google_login_of_added_person_has_no_client_access(world):
+    invite(world, f"alice@{DOMAIN}")
     c = TestClient(world["app"])
     r, _ = google_flow(world, c, good_claims)
     assert r.status_code == 303 and r.headers["location"] == "/"
@@ -203,6 +212,7 @@ def test_google_inactive_user_rejected_and_session_rotated(world):
     c = TestClient(world["app"])
     r, _ = google_flow(world, c, lambda n: good_claims(n, email=f"bob@{DOMAIN}"))
     assert r.status_code == 401 and "user_disabled" in r.text
+    invite(world, f"alice@{DOMAIN}")
     c2 = TestClient(world["app"])
     c2.get("/login")
     before = c2.cookies.get("ir_session")

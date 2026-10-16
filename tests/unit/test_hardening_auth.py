@@ -13,7 +13,7 @@ from insta_web import google_oidc as go
 from insta_web import models as m
 from insta_web.__main__ import unlink_identity
 from insta_web.settings import SettingsError, load_settings
-from test_phase23 import DOMAIN, TOKEN, good_claims, google_flow, signed, world  # noqa: F401
+from test_phase23 import DOMAIN, TOKEN, good_claims, google_flow, invite, signed, world  # noqa: F401
 
 
 def users(w):
@@ -33,7 +33,8 @@ def login_as(w, email, sub):
 
 
 # ------------------------------------------------------------------ Scope 3: identity binding
-def test_first_login_creates_creator_bound_to_sub(world):
+def test_first_login_of_added_person_binds_sub(world):
+    invite(world, f"alice@{DOMAIN}")
     r, _ = login_as(world, f"alice@{DOMAIN}", "sub-alice")
     assert r.status_code == 303
     uid, role = users(world)[f"alice@{DOMAIN}"]
@@ -51,6 +52,7 @@ def test_existing_user_is_linked_once_and_keeps_role(world):
 
 
 def test_reassigned_email_cannot_inherit_existing_account(world):
+    invite(world, f"alice@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice-original")
     with world["sf"]() as db:
         u = db.scalar(select(m.User).where(m.User.email == f"alice@{DOMAIN}"))
@@ -63,6 +65,7 @@ def test_reassigned_email_cannot_inherit_existing_account(world):
 
 
 def test_identity_followed_by_sub_when_email_changes(world):
+    invite(world, f"alice@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice")
     uid = users(world)[f"alice@{DOMAIN}"][0]
     r, _ = login_as(world, f"alice.smith@{DOMAIN}", "sub-alice")
@@ -72,6 +75,7 @@ def test_identity_followed_by_sub_when_email_changes(world):
 
 
 def test_email_change_colliding_with_another_user_is_refused(world):
+    invite(world, f"alice@{DOMAIN}", f"bob@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice")
     login_as(world, f"bob@{DOMAIN}", "sub-bob")
     r, _ = login_as(world, f"bob@{DOMAIN}", "sub-alice")   # alice's identity now claims bob's email
@@ -80,6 +84,7 @@ def test_email_change_colliding_with_another_user_is_refused(world):
 
 
 def test_duplicate_subject_rejected_by_database(world):
+    invite(world, f"alice@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice")
     with world["sf"]() as db:
         other = m.User(email=f"zed@{DOMAIN}", role="CREATOR")
@@ -91,6 +96,7 @@ def test_duplicate_subject_rejected_by_database(world):
 
 
 def test_inactive_linked_user_rejected(world):
+    invite(world, f"alice@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice")
     with world["sf"]() as db:
         db.scalar(select(m.User).where(m.User.email == f"alice@{DOMAIN}")).is_active = False
@@ -106,6 +112,7 @@ def test_missing_sub_rejected():
 
 
 def test_unlink_identity_cli_keeps_role(world):
+    invite(world, f"alice@{DOMAIN}")
     login_as(world, f"alice@{DOMAIN}", "sub-alice")
     with world["sf"]() as db:
         db.scalar(select(m.User).where(m.User.email == f"alice@{DOMAIN}")).role = "STUDIO_MANAGER"
@@ -118,6 +125,7 @@ def test_unlink_identity_cli_keeps_role(world):
 
 # ------------------------------------------------------------------ Scope 5: PKCE, skew, production config
 def test_pkce_challenge_sent_and_verifier_used(world):
+    invite(world, f"alice@{DOMAIN}")
     c = TestClient(world["app"])
     r, qs = google_flow(world, c, good_claims)
     assert r.status_code == 303

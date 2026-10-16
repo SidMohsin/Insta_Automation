@@ -1,12 +1,14 @@
-"""Google OpenID Connect sign-in restricted to one Google Workspace domain.
+"""Google OpenID Connect sign-in, invite-only: only people an admin added can sign in.
 
 Flow: authorization code + state + nonce (both single-use, kept in the signed session
 cookie with a 10-minute expiry). The ID token's signature, audience, issuer and expiry
 are verified by google-auth (`google.oauth2.id_token.verify_oauth2_token`, which fetches
 Google's public certificates). This module then requires: matching nonce,
-email_verified == true, `hd` claim == configured domain, and an email in that domain.
-Authorization inside the app still comes only from the DB (role + client memberships):
-a first-time Google user is created as CREATOR with no client access.
+email_verified == true and, only when GOOGLE_WORKSPACE_DOMAIN is set, `hd` == that domain
+and an email in it. Any Google account works otherwise (company or personal).
+Invite-only: an email nobody added (Users page or `add-user`) is refused ("not_invited");
+no account is ever created at sign-in. Authorization still comes only from the DB
+(role + client memberships), and disabled users are refused on every request.
 
 Hardening: PKCE (S256) on the code flow; ID-token clock-skew tolerance CLOCK_SKEW_SECONDS.
 
@@ -56,9 +58,10 @@ def begin(session: dict, settings) -> str:
         "client_id": settings.google_client_id, "redirect_uri": settings.google_redirect_uri,
         "response_type": "code", "scope": "openid email profile", "state": state, "nonce": nonce,
         "code_challenge": pkce_challenge(verifier), "code_challenge_method": "S256",
-        "hd": settings.google_workspace_domain,  # UI hint only; enforced on the ID token below
         "prompt": "select_account",
     }
+    if settings.google_workspace_domain:
+        params["hd"] = settings.google_workspace_domain  # UI hint only; enforced on the ID token
     return f"{AUTH_URL}?{urlencode(params)}"
 
 
@@ -87,12 +90,13 @@ def validate_claims(claims: dict, *, client_id: str, domain: str, nonce: str) ->
         raise OidcError("nonce_mismatch")
     if claims.get("email_verified") is not True:
         raise OidcError("email_not_verified")
-    domain = domain.strip().lower()
-    if str(claims.get("hd", "")).lower() != domain:
-        raise OidcError("wrong_domain")
     email = str(claims.get("email", "")).strip().lower()
-    if not email.endswith("@" + domain):
-        raise OidcError("wrong_domain")
+    if email.count("@") != 1 or email.endswith("@"):
+        raise OidcError("missing_email")
+    domain = (domain or "").strip().lower()
+    if domain:  # optional extra rule: only this Google Workspace domain
+        if str(claims.get("hd", "")).lower() != domain or not email.endswith("@" + domain):
+            raise OidcError("wrong_domain")
     subject = str(claims.get("sub") or "").strip()
     if not subject:
         raise OidcError("missing_subject")
@@ -100,9 +104,9 @@ def validate_claims(claims: dict, *, client_id: str, domain: str, nonce: str) ->
 
 
 def resolve_user(db, email: str, subject: str, name: str = ""):
-    """Map a verified Google identity to a user. Returns (user, how) where how is
-    'identity' | 'linked' | 'created'. Raises OidcError on conflicts or inactive users.
-    Never changes roles or memberships."""
+    """Map a verified Google identity to a user an admin added. Returns (user, how) where how
+    is 'identity' | 'linked'. Raises OidcError on conflicts, inactive users, or an email
+    nobody added ('not_invited'). Never creates users, never changes roles or memberships."""
     from sqlalchemy import select
 
     from . import models as m
@@ -136,13 +140,7 @@ def resolve_user(db, email: str, subject: str, name: str = ""):
         db.commit()
         return user, "linked"
 
-    user = m.User(email=email, name=(name or email.split("@")[0])[:200], role="CREATOR")
-    db.add(user)
-    db.flush()
-    db.add(m.UserIdentity(user_id=user.id, provider=PROVIDER, subject=subject,
-                          email_at_link=email, last_login_at=utcnow()))
-    db.commit()
-    return user, "created"
+    raise OidcError("not_invited")
 
 
 class GoogleOAuth:

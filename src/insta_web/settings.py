@@ -82,12 +82,12 @@ class Settings:
 
     @property
     def google_configured(self) -> bool:
-        return bool(self.google_client_id and self.google_client_secret and self.google_workspace_domain)
+        # GOOGLE_WORKSPACE_DOMAIN is optional: sign-in is invite-only (admin adds each email).
+        return bool(self.google_client_id and self.google_client_secret)
 
     def missing_google_settings(self) -> list[str]:
         return [n for n, v in (("GOOGLE_OIDC_CLIENT_ID", self.google_client_id),
-                               ("GOOGLE_OIDC_CLIENT_SECRET", self.google_client_secret),
-                               ("GOOGLE_WORKSPACE_DOMAIN", self.google_workspace_domain)) if not v]
+                               ("GOOGLE_OIDC_CLIENT_SECRET", self.google_client_secret)) if not v]
 
     @property
     def is_development(self) -> bool:
@@ -154,8 +154,7 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
                                               or "." not in google["google_workspace_domain"]):
         problems.append("GOOGLE_WORKSPACE_DOMAIN must be a domain like example.com (no @).")
     missing_google = [n for n, k in (("GOOGLE_OIDC_CLIENT_ID", "google_client_id"),
-                                     ("GOOGLE_OIDC_CLIENT_SECRET", "google_client_secret"),
-                                     ("GOOGLE_WORKSPACE_DOMAIN", "google_workspace_domain")) if not google[k]]
+                                     ("GOOGLE_OIDC_CLIENT_SECRET", "google_client_secret")) if not google[k]]
     if app_env != "development" and missing_google:
         # Fail closed: production has no other way to sign in.
         problems.append("Google sign-in is required outside development; missing: " + ", ".join(missing_google) + ".")

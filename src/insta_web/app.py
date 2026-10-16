@@ -266,8 +266,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             log.warning("Google sign-in rejected: %s", reason)
             audit.record(db, "auth.google_login", actor_label="anonymous", outcome="failed",
                          details={"reason": reason})
-            return render(request, "error.html", status_code=401, title="Sign-in failed",
-                          message=f"Google sign-in could not be completed ({reason}). Start again from Sign in.")
+            message = {
+                "not_invited": "This Google account has not been added to Instagram Reporting. "
+                               "Ask an admin to add your email on the Users page, then sign in again.",
+                "user_disabled": "Your access has been turned off. Ask an admin if this is a mistake.",
+                "wrong_domain": f"Only @{settings.google_workspace_domain} accounts can sign in here.",
+            }.get(reason, "Google sign-in could not be completed. Start again from Sign in.") + f" (code: {reason})"
+            return render(request, "error.html", status_code=401, title="Sign-in failed", message=message)
         if not settings.google_configured:
             return fail("not_configured")
         try:

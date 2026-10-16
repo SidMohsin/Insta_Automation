@@ -6,7 +6,7 @@
 <div class="panel"><div class="panel-body stack">
 {% if settings.google_configured %}
 <a class="btn" href="/auth/google/start">Sign in with Google</a>
-<p class="small muted" style="margin:0;text-align:center">Only {{ settings.google_workspace_domain }} accounts can sign in.</p>
+<p class="small muted" style="margin:0;text-align:center">Only people an admin has added can sign in{% if settings.google_workspace_domain %} (@{{ settings.google_workspace_domain }} accounts){% endif %}.</p>
 {% else %}
 <div class="callout info" style="margin:0">{{ icon('info') }}<div>Google sign-in is not configured on this server.</div></div>
 {% endif %}

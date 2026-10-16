@@ -71,13 +71,44 @@ def set_role(settings, email: str | None, role: str | None) -> int:
     with make_session_factory(make_engine(settings.database_url))() as db:
         user = db.scalar(select(m.User).where(m.User.email == email.strip().lower()))
         if user is None:
-            print(f"No user {email}. They must sign in once first.", file=sys.stderr)
+            print(f"No user {email}. Add them first: python -m insta_web add-user --email {email} --role {role}",
+                  file=sys.stderr)
             return 1
         old, user.role = user.role, role
         db.commit()
         audit.record(db, "user.set_role", actor_label="cli", entity_type="user", entity_id=user.id,
                      details={"from": old, "to": role})
     print(f"{email}: {old} -> {role}")
+    return 0
+
+
+def add_user(settings, email: str | None, role: str | None) -> int:
+    """Bootstrap: add a person who may sign in with Google (e.g. the first ADMIN on a fresh
+    server; later admins add people on the Users page). Sign-in is invite-only."""
+    from sqlalchemy import select
+
+    from . import audit
+    from . import models as m
+    from .db import make_engine, make_session_factory
+    email = (email or "").strip().lower()
+    if not role or email.count("@") != 1 or email.startswith("@") or email.endswith("@") or " " in email:
+        print("Usage: python -m insta_web add-user --email person@example.com --role ADMIN", file=sys.stderr)
+        return 2
+    domain = settings.google_workspace_domain
+    if domain and email.rsplit("@", 1)[1] != domain:
+        print(f"Only @{domain} accounts can sign in (GOOGLE_WORKSPACE_DOMAIN); {email} could never log in.",
+              file=sys.stderr)
+        return 2
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        if db.scalar(select(m.User).where(m.User.email == email)) is not None:
+            print(f"{email} already exists; use set-role to change the role.", file=sys.stderr)
+            return 1
+        user = m.User(email=email, name=email.split("@")[0], role=role)
+        db.add(user)
+        db.commit()
+        audit.record(db, "user.create", actor_label="cli", entity_type="user", entity_id=user.id,
+                     details={"role": role})
+    print(f"Added {email} as {role}. They can now sign in with Google using exactly this email.")
     return 0
 
 
@@ -244,7 +275,8 @@ def check_config(env_file=None) -> int:
     print(f"DATABASE_URL: {'custom' if os.environ.get('DATABASE_URL') else 'default (data/app.db)'}")
     print(f"Login flow: {'Facebook Login for Business (config_id)' if settings.meta_login_config_id else 'classic Facebook Login (scope fallback)'}")
     print(f"Redirect URI: {settings.meta_redirect_uri}")
-    print(f"Google sign-in: {'configured for ' + settings.google_workspace_domain if settings.google_configured else 'not configured (missing ' + ', '.join(settings.missing_google_settings()) + ')'}")
+    scope = ("@" + settings.google_workspace_domain + " accounts") if settings.google_workspace_domain else "any Google account"
+    print(f"Google sign-in: {'configured, invite-only, ' + scope if settings.google_configured else 'not configured (missing ' + ', '.join(settings.missing_google_settings()) + ')'}")
     if not problems:
         print("OK: no configuration problems found.")
         return 0
@@ -256,7 +288,8 @@ def check_config(env_file=None) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="insta_web")
-    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity",
+    p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "add-user",
+                                       "unlink-identity",
                                        "hourly-test-sync", "sheet-sync", "healthcheck", "backup", "alert"])
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--ssl-certfile", help="serve: TLS certificate (local HTTPS for OAuth redirect URIs)")
@@ -267,8 +300,8 @@ def main(argv=None) -> int:
     p.add_argument("--dest", default="data/backups", help="backup: destination folder")
     p.add_argument("--keep-days", type=int, default=30, help="backup: days of backups to keep")
     p.add_argument("--unit", default="test", help="alert: failed systemd unit (default: send a test alert)")
-    p.add_argument("--email", help="set-role: user email")
-    p.add_argument("--role", choices=["ADMIN", "STUDIO_MANAGER", "CREATOR"], help="set-role: new role")
+    p.add_argument("--email", help="set-role / add-user: user email")
+    p.add_argument("--role", choices=["ADMIN", "STUDIO_MANAGER", "CREATOR"], help="set-role / add-user: role")
     args = p.parse_args(argv)
 
     if args.command == "gen-key":
@@ -294,6 +327,8 @@ def main(argv=None) -> int:
         return run_worker(settings, once=args.once, interval_minutes=args.interval_minutes)
     if args.command == "set-role":
         return set_role(settings, args.email, args.role)
+    if args.command == "add-user":
+        return add_user(settings, args.email, args.role)
     if args.command == "unlink-identity":
         return unlink_identity(settings, args.email)
     if args.command == "hourly-test-sync":

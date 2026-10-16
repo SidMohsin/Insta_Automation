@@ -179,18 +179,20 @@ create an OAuth client (Web application) with redirect URI
 ```
 GOOGLE_OIDC_CLIENT_ID=...
 GOOGLE_OIDC_CLIENT_SECRET=...
-GOOGLE_WORKSPACE_DOMAIN=yourcompany.com
+GOOGLE_WORKSPACE_DOMAIN=yourcompany.com   # optional: only this company domain may sign in
 ```
 Outside development `GOOGLE_REDIRECT_URI` must be set explicitly and use https://.
-Only verified accounts of that Workspace domain (`hd` claim) can sign in (authorization-code
-flow with state, nonce and PKCE S256; ID-token checks allow 60 s clock skew). Users are
-identified by Google's stable `sub`: the first sign-in links a verified identity to an existing
-user with the same email (role and memberships unchanged) or creates a CREATOR with no client
-access; later sign-ins match by `sub` and follow email changes. An email already linked to a
+Sign-in is **invite-only**: only emails an admin added (**Users → Add user**, or
+`python -m insta_web add-user`) can sign in; anyone else sees "has not been added" and nothing is
+created. Any verified Google account works (company or personal Gmail); with
+`GOOGLE_WORKSPACE_DOMAIN` set, only that domain's accounts (`hd` claim) are allowed in addition.
+Authorization-code flow with state, nonce and PKCE S256; ID-token checks allow 60 s clock skew. Users
+are identified by Google's stable `sub`: the first sign-in links a verified identity to the user the
+admin added (role and memberships unchanged); later sign-ins match by `sub` and follow email changes. An email already linked to a
 different Google identity (e.g. a reassigned mailbox) is refused; resolve deliberately with
 `python -m insta_web unlink-identity --email user@yourcompany.com`.
-Make the first admin after their first sign-in:
-`python -m insta_web set-role --email you@yourcompany.com --role ADMIN`.
+Add the first admin before anyone signs in:
+`python -m insta_web add-user --email you@example.com --role ADMIN` (`set-role` changes it later).
 
 Migration `0003_worker_milestones_audit` (additive: milestones, worker_lock, worker_cycles,
 audit_log, meta_deletion_requests) and `0004_identity_receipts_run_guard` (additive:
@@ -266,24 +268,26 @@ Migration `0007_apply_ledger` (additive).
 | Role | Can do | Cannot do |
 |---|---|---|
 | ADMIN | Everything: **Users**, every client (no membership needed), team access, account enable/disable, sheet mapping, previews, guarded apply, worker cycles, full audit log | Change their own role or deactivate themselves (ask another admin) |
-| STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
-| CREATOR (worker) | For clients they are a member of: connect Instagram, test fetch, ingestion, **connect and map their client's sheets, add missing columns, automatic sync settings, dry runs, approve writes**, reports/Top posts/CSV, health and audit for those clients | Users, client/brand/team settings, anything of another client (returns "Not found") |
+| STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, **allow writes and approve writes**, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
+| CREATOR (worker) | For clients they are a member of: connect Instagram, test fetch, ingestion, **connect and map their client's sheets, automatic sync settings, dry runs, back to dry run**, reports/Top posts/CSV, health and audit for those clients | Users, client/brand/team settings, allowing or approving writes, anything of another client (returns "Not found") |
 
-There is no public sign-up, no password and no shared login. Production sign-in is Google, limited to
-one Workspace domain (consumer Gmail accounts are refused).
+There is no public sign-up, no password and no shared login. Production sign-in is Google and
+**invite-only**: an admin adds each person's email first (company or personal Google account; set
+`GOOGLE_WORKSPACE_DOMAIN` to allow only the company domain).
 
 ### One-time setup by the admin (before the first employee)
 1. Configure Google sign-in (section 9): OAuth client (Web application) in Google Cloud Console, consent
-   screen type **Internal**, redirect URI `http://localhost:8000/auth/google/callback` locally (HTTPS URL
-   in production), then `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET`, `GOOGLE_WORKSPACE_DOMAIN`
-   in `.env`, and restart the server.
-2. Make yourself an admin under your **Workspace** email: sign in with Google once, then
-   `python -m insta_web set-role --email you@yourcompany.com --role ADMIN` (or, while the development
-   login still works locally, add yourself on **Users** as ADMIN before signing in).
+   screen type **External** (or **Internal** inside the company's Workspace organization), redirect URI
+   `http://localhost:8000/auth/google/callback` locally (HTTPS URL in production), then
+   `GOOGLE_OIDC_CLIENT_ID`, `GOOGLE_OIDC_CLIENT_SECRET` (and optionally `GOOGLE_WORKSPACE_DOMAIN`) in
+   `.env`, and restart the server.
+2. Add yourself as admin **before** signing in: `python -m insta_web add-user --email you@example.com
+   --role ADMIN` (or, while the development login still works locally, add yourself on **Users**).
 3. Create the client and its brands on **Clients**.
 
 ### Onboarding an employee (admin)
-1. **Users → Add user**: their exact Workspace email and role (CREATOR for most employees).
+1. **Users → Add user**: the exact email of the Google account they will sign in with, and the role
+   (CREATOR for most employees). Without this step they cannot sign in at all.
 2. **Clients → (client) → Give a team member access**: pick the employee. A studio manager can do this
    for CREATORs on their own clients.
 3. Optional: when connecting an account (Connect Instagram → Connect selected accounts), set
@@ -291,7 +295,7 @@ one Workspace domain (consumer Gmail accounts are refused).
 4. Send the employee the app URL. Nothing else is shared: no password, no token.
 
 ### Employee's first day
-1. Open the app URL → **Sign in with Google** → choose the Workspace account. The first verified
+1. Open the app URL → **Sign in with Google** → choose the account the admin added. The first verified
    sign-in links their Google identity to the record the admin created (role and access kept).
 2. **Accounts** (landing page) lists the Instagram accounts of their clients, with connection status,
    latest test fetch and last ingestion. If it says *You don't have access to any clients yet*, the
@@ -311,14 +315,14 @@ one Workspace domain (consumer Gmail accounts are refused).
 ### Changing or removing access
 - **Users → Deactivate**: their open sessions stop at the next request and Google sign-in is refused.
 - **Clients → Remove** (next to a member): revokes that client and clears their account assignments there.
-- A Workspace user who signs in without being added becomes a CREATOR with no client access.
+- Someone who was never added cannot sign in ("has not been added"); nothing is created for them.
 
 ### Testing roles locally
 - Without Google configured, use the development login (only with `APP_ENV=development`,
   `DEV_LOGIN_ENABLED=1`, from the local machine). Pick an existing user or create one with a role,
   then sign out and sign in as another. Use a separate browser profile per role to compare. This tests
   roles and permissions, **not** Google sign-in.
-- To test Google sign-in for real you need two Workspace accounts (admin + employee) and step 1 of the
+- To test Google sign-in for real you need two Google accounts (admin + employee), both added, and step 1 of the
   one-time setup. Development login keeps working alongside it locally.
 - Automated coverage: `tests/unit/test_rbac_users.py` (role boundaries, onboarding, deactivation) and
   `tests/unit/test_phase23.py` (Google OIDC with a fake provider).
