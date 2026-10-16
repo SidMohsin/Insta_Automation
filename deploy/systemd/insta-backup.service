@@ -1,6 +1,8 @@
-# Consistent online SQLite backup (backup API + integrity check), 30 days kept.
+# Consistent online SQLite backup (backup API + integrity check), 30 days kept locally, then an
+# off-site copy when OFFSITE_BACKUP_REMOTE is set. A failure (e.g. off-site upload) sends an alert.
 [Unit]
 Description=Instagram Reporting database backup
+OnFailure=insta-alert@%n.service
 
 [Service]
 Type=oneshot

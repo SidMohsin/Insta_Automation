@@ -65,6 +65,12 @@ class Settings:
     # TEST ONLY: the single spreadsheet whose 'Hourly ...' columns the worker refreshes every
     # hour with the latest lifetime values. Empty = feature off. Never touches 7-day columns.
     hourly_test_sheet_id: str = ""
+    # Operations. The webhook URL is a secret (anyone with it can post to the chat space).
+    alert_webhook_url: str = field(default="", repr=False)
+    # rclone remote for off-site backup copies, e.g. "insta-offsite:" (empty = local only).
+    # Credentials live in rclone's own config file on the server, never in .env.
+    offsite_backup_remote: str = ""
+    offsite_backup_keep_days: int = 90
 
     @property
     def instagram_login_configured(self) -> bool:
@@ -130,6 +136,13 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
     except ValueError:
         problems.append("INGEST_MAX_MEDIA must be a positive integer.")
         ingest_max_media = 1000
+    try:
+        offsite_keep = int(os.environ.get("OFFSITE_BACKUP_KEEP_DAYS", "").strip() or "90")
+        if offsite_keep < 1:
+            raise ValueError
+    except ValueError:
+        problems.append("OFFSITE_BACKUP_KEEP_DAYS must be a positive integer.")
+        offsite_keep = 90
 
     google = {
         "google_client_id": os.environ.get("GOOGLE_OIDC_CLIENT_ID", "").strip(),
@@ -177,6 +190,9 @@ def _read_settings(env_file: Path | None) -> tuple[Settings, list[str]]:
         ingest_max_media=ingest_max_media,
         google_service_account_file=os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip(),
         sheets_write_enabled=_flag("SHEETS_WRITE_ENABLED"),
+        alert_webhook_url=os.environ.get("ALERT_WEBHOOK_URL", "").strip(),
+        offsite_backup_remote=os.environ.get("OFFSITE_BACKUP_REMOTE", "").strip(),
+        offsite_backup_keep_days=offsite_keep,
     )
     return settings, problems
 
@@ -203,4 +219,8 @@ def diagnose_settings(env_file: Path | None = None) -> tuple[Settings, list[str]
     except CryptoError as e:
         problems.append(f"{e} (required to store Instagram credentials; "
                         "create one with: python -m insta_web gen-key).")
+    if settings.alert_webhook_url and not settings.alert_webhook_url.lower().startswith("https://"):
+        problems.append("ALERT_WEBHOOK_URL must start with https://.")
+    if settings.offsite_backup_remote and ":" not in settings.offsite_backup_remote:
+        problems.append("OFFSITE_BACKUP_REMOTE must be an rclone remote such as insta-offsite: or insta-offsite:backups.")
     return settings, problems

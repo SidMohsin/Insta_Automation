@@ -26,7 +26,7 @@ ageless columns {{ 'planned' if plan.settings.allow_ageless_columns else 'not pl
 <div class="callout error" style="margin-bottom:0">{{ icon('lock') }}<div><strong>Apply is blocked.</strong><ul class="small">{% for b in blockers %}<li>{{ b }}</li>{% endfor %}</ul></div></div>
 {% elif not proposals %}<p class="muted small" style="margin:0">Nothing to apply: this preview has no proposed cells.</p>
 {% elif can_manage %}
-<p class="small">Writes the {{ proposals }} proposed cell(s) to <strong>{{ source.spreadsheet_title }} / {{ source.tab_name }}</strong> (test copy).
+<p class="small">Writes the {{ proposals }} proposed cell(s) to <strong>{{ source.spreadsheet_title }} / {{ source.tab_name }}</strong> (writes allowed).
 Each cell is re-read first: anything filled, changed or turned into a formula since this preview is skipped, never overwritten.
 Every write is recorded in the ledger and read back.</p>
 <form method="post" action="/plans/{{ plan.id }}/apply">

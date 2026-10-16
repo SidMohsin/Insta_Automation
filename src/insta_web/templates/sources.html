@@ -37,7 +37,7 @@ as <strong>Editor</strong> and untick "Notify people". <strong>Step 2:</strong> 
 {% for s in sources %}<tr>
 <td>{{ s.client.name }}</td>
 <td><a href="/sources/{{ s.id }}"><strong>{{ s.spreadsheet_title or s.spreadsheet_id }}</strong> / {{ s.tab_name }}</a></td>
-<td>{% if s.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected</span>{% endif %}</td>
+<td>{% if s.writes_allowed %}<span class="pill run-partial">writes allowed</span>{% else %}<span class="pill disabled">read-only</span>{% endif %}</td>
 <td><span class="pill {{ 'run-success' if s.status == 'mapped' else 'run-partial' }}">{{ s.status }}</span></td>
 <td class="small">{% if s.sync_enabled %}<span class="pill active">on</span> <span class="muted">{{ 'write' if s.sync_mode == 'write' else 'dry run' }}</span>{% else %}<span class="pill disabled">off</span>{% endif %}
 {% if s.last_sync_at %}<span class="sub">last {{ s.last_sync_status }} {{ s.last_sync_at.strftime('%m-%d %H:%M') }}</span>{% endif %}</td>

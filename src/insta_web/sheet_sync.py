@@ -22,6 +22,7 @@ Field policies:
 import logging
 import os
 import socket
+import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -54,6 +55,7 @@ DRY_RUN_VALID_FOR = timedelta(days=7)        # approval needs a dry run at most 
 MAX_LINK_ROWS = 2000
 MAX_REFRESH_PER_SYNC = 200
 WRITE_BATCH = 200
+INTERRUPTED = "Interrupted: the server stopped before this sync finished. The next sync starts fresh."
 
 # Cell / row outcomes
 WOULD_WRITE, PLANNED, VERIFIED, VERIFY_FAILED = "would_write", "planned", "verified", "verify_failed"
@@ -78,8 +80,8 @@ def write_blockers(settings, source: m.SheetSource) -> list[str]:
         out.append("This sheet is in dry-run mode: writes have not been approved.")
     elif source.write_approved_fingerprint != source.header_fingerprint:
         out.append("Writes were approved for a different header layout; run a dry run and approve again.")
-    if not source.is_test_copy or source.protected:
-        out.append("Only sheets connected as a test copy can be written in this release.")
+    if not source.writes_allowed:
+        out.append(src_svc.WRITES_NOT_ALLOWED)
     if source.status != "mapped":
         out.append(f"The column mapping needs review (status: {source.status}).")
     return out
@@ -91,8 +93,8 @@ def approval_blockers(source: m.SheetSource, now=None) -> list[str]:
     out = []
     if source.status != "mapped":
         out.append("Confirm the column mapping first.")
-    if not source.is_test_copy or source.protected:
-        out.append("Only sheets connected as a test copy can be approved in this release.")
+    if not source.writes_allowed:
+        out.append(src_svc.WRITES_NOT_ALLOWED)
     if source.last_dry_run_at is None or as_utc(source.last_dry_run_at) < now - DRY_RUN_VALID_FOR:
         out.append("Run a successful dry run first (at most 7 days old) and review it.")
     elif source.last_dry_run_fingerprint != source.header_fingerprint:
@@ -169,18 +171,52 @@ def run_source(db: Session, source: m.SheetSource, *, cipher, settings, graph_fa
                writer_factory, trigger: str = "scheduled", user: m.User | None = None, now=None,
                holder: str | None = None) -> m.SheetSyncRun | None:
     """Synchronize one sheet. Returns the run, or None when another sync holds the sheet."""
+    started = start_run(db, source, trigger=trigger, user=user, now=now, holder=holder)
+    if started is None:
+        return None
+    return execute_run(db, started, cipher=cipher, settings=settings, graph_factory=graph_factory,
+                       reader_factory=reader_factory, writer_factory=writer_factory)
+
+
+@dataclass(frozen=True)
+class Started:
+    """A sync that holds the sheet's lock and has a 'running' run row (see start_run)."""
+    source_id: int
+    run_id: int
+    holder: str
+    now: object
+
+
+def start_run(db: Session, source: m.SheetSource, *, trigger: str, user: m.User | None = None, now=None,
+              holder: str | None = None) -> Started | None:
+    """Take the sheet's lock and record a 'running' run. None = another sync holds the sheet.
+    Split from execute_run so the website can start a sync inside the request (duplicate clicks
+    and the worker are refused at once) and do the work in the background."""
     now = now or utcnow()
-    holder = holder or default_holder()
+    holder = holder or f"{default_holder()}:{uuid.uuid4().hex[:8]}"
     sid = source.id
     if not acquire_lock(db, sid, holder, now):
         return None
+    # We hold the lock, so any run of this sheet still marked 'running' was cut off (server
+    # stopped or restarted mid-sync). Say so instead of showing it as running forever.
+    for old in db.scalars(select(m.SheetSyncRun).where(m.SheetSyncRun.source_id == sid,
+                                                       m.SheetSyncRun.status == "running")):
+        old.status, old.error_summary, old.finished_at = "failed", INTERRUPTED, now
     run = m.SheetSyncRun(source_id=sid, trigger=trigger, initiated_by_user_id=user.id if user else None,
                          mode="dry_run", status="running", started_at=now, counts={}, blocked_reasons=[],
                          header_fingerprint=source.header_fingerprint)
     db.add(run)
     db.commit()
-    run_id = run.id
+    return Started(sid, run.id, holder, now)
+
+
+def execute_run(db: Session, started: Started, *, cipher, settings, graph_factory, reader_factory,
+                writer_factory) -> m.SheetSyncRun:
+    """Do the sync for a started run; always finalizes the run and releases the lock."""
+    sid, run_id, holder, now = started.source_id, started.run_id, started.holder, started.now
     try:
+        source = db.get(m.SheetSource, sid)
+        run = db.get(m.SheetSyncRun, run_id)
         _sync(db, Ctx(source, run, now), cipher=cipher, settings=settings, graph_factory=graph_factory,
               reader_factory=reader_factory, writer_factory=writer_factory)
     except Exception as e:  # noqa: BLE001 - finalize the run whatever happens
@@ -583,7 +619,7 @@ class SetupError(Exception):
 
 def add_blockers(settings, source: m.SheetSource) -> list[str]:
     """Why header cells cannot be added right now: exactly the write rules (approved sheet,
-    test copy, global switch). The approval is withdrawn afterwards because the mapping changes."""
+    writes allowed, global switch). The approval is withdrawn afterwards because the mapping changes."""
     return write_blockers(settings, source)
 
 
@@ -596,7 +632,7 @@ def add_columns(db: Session, source: m.SheetSource, user: m.User, fields: list[s
                 reader, writer) -> list[str]:
     """Write standard headers for `fields` into EMPTY columns after every used column, then map
     them (existing mappings kept). Header cells only; no other cell is touched. Needs the same
-    write permission as a sync write (global switch + test copy in this release)."""
+    write permission as a sync write (global switch + writes allowed + approval)."""
     fields = [f for f in fields if f in si.STANDARD_HEADERS]
     if not fields:
         raise SetupError("Choose at least one column to add.")

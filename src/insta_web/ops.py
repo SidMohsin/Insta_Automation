@@ -1,13 +1,19 @@
-"""Operations helpers: liveness/health summary and SQLite backups. No secrets, no client data."""
+"""Operations helpers: liveness/health summary, SQLite backups, off-site copies and chat
+alerts. No secrets, no client data."""
+import socket
 import sqlite3
+import subprocess
 from datetime import timedelta
 from pathlib import Path
+
+import httpx
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from . import models as m
 from .db import as_utc, utcnow
+from .security import redact
 
 WORKER_STALE = timedelta(hours=2)        # hourly worker: no completed cycle for 2 h = problem
 SYNC_OVERDUE = timedelta(hours=2)
@@ -79,3 +85,62 @@ def backup_sqlite(database_url: str, dest_dir: str | Path, keep_days: int = 30, 
         if when < cutoff:
             old.unlink(missing_ok=True)
     return target
+
+
+# ------------------------------------------------------------------ off-site copies
+class OffsiteError(RuntimeError):
+    pass
+
+
+def offsite_copy(backup: Path, remote: str, keep_days: int, run=None, rclone: str = "rclone") -> str:
+    """Copy one verified backup to an rclone remote (e.g. a company Google Shared Drive) and
+    delete remote backups older than keep_days. rclone verifies the upload (size + checksum)
+    and keeps the destination's credentials in its own config; nothing secret passes here."""
+    run = run or subprocess.run
+    if ":" not in remote:
+        raise OffsiteError("OFFSITE_BACKUP_REMOTE must be an rclone remote such as insta-offsite:")
+    folder = remote if remote.endswith((":", "/")) else remote + "/"
+    target = folder + backup.name
+    steps = ([rclone, "copyto", str(backup), target],
+             [rclone, "delete", remote, "--min-age", f"{keep_days}d", "--include", "app-*.db"])
+    for cmd in steps:
+        try:
+            res = run(cmd, capture_output=True, text=True, timeout=1800)
+        except FileNotFoundError:
+            raise OffsiteError("rclone is not installed (apt install rclone)") from None
+        except subprocess.TimeoutExpired:
+            raise OffsiteError(f"rclone {cmd[1]} timed out") from None
+        if res.returncode != 0:
+            detail = redact((res.stderr or "").strip())[-500:]
+            raise OffsiteError(f"rclone {cmd[1]} failed (exit {res.returncode}): {detail}")
+    return target
+
+
+# ------------------------------------------------------------------ chat alerts
+def alert_text(unit: str, summary: dict | None, host: str | None = None) -> str:
+    """Short alert for a chat space: which unit failed and the health problems (counts only)."""
+    host = host or socket.gethostname()
+    if unit == "test":
+        return f"Instagram Reporting on {host}: test alert. Alerts are working."
+    lines = [f"Instagram Reporting on {host}: {unit} failed."]
+    if summary is None:
+        lines.append("Health: unavailable (database could not be read).")
+    else:
+        lines.append(f"Health: {summary['status']}.")
+        lines += [f"- {p}" for p in summary.get("problems", [])]
+    lines.append(f"On the server: journalctl -u {unit} -n 50")
+    return "\n".join(lines)
+
+
+def send_alert(webhook_url: str, text: str, post=None) -> None:
+    """POST {"text": ...} (Google Chat and Slack incoming webhooks). The URL contains a key:
+    it is never printed, logged or put in an error message."""
+    if not webhook_url.lower().startswith("https://"):
+        raise ValueError("ALERT_WEBHOOK_URL must start with https://")
+    post = post or httpx.post
+    try:
+        r = post(webhook_url, json={"text": text[:3500]}, timeout=15)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"alert webhook could not be reached ({type(e).__name__})") from None
+    if r.status_code >= 300:
+        raise RuntimeError(f"alert webhook answered HTTP {r.status_code}")

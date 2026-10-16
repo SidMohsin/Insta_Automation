@@ -13,6 +13,25 @@ name = "insta-sync"
 version = "0.1.0"
 description = "Phase 0: Instagram insights (Meta Graph API) -> Google Sheets"
 requires-python = ">=3.10"
+# Runtime dependencies (keep in step with requirements.txt) so `pip install -e .` alone works.
+dependencies = [
+    "requests>=2.32",
+    "google-auth>=2.30",
+    "python-dotenv>=1.0",
+    "tzdata>=2024.1",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
+    "itsdangerous>=2.2",
+    "cryptography>=42",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

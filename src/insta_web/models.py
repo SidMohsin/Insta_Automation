@@ -357,8 +357,10 @@ class MetaCallbackReceipt(Base):
 
 # ---------------------------------------------------------------- sheet sources, mappings, link scans (migration 0005)
 class SheetSource(Base):
-    """One tab of a client's Google Sheet, connected read-only. `protected` sources can
-    never be written by the tool (Phase 8 writes only to sources marked as test copies)."""
+    """One tab of a client's Google Sheet. Read-only by default: the tool writes only when a
+    manager has turned on "Allow writes to this sheet" (stored as `protected = False`), the
+    sheet's writes are approved for the current header layout, and SHEETS_WRITE_ENABLED is on.
+    `is_test_copy` is a legacy label from earlier phases and no longer controls writes."""
     __tablename__ = "sheet_sources"
     __table_args__ = (UniqueConstraint("spreadsheet_id", "tab_name", name="uq_source_sheet_tab"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -399,6 +401,11 @@ class SheetSource(Base):
     sync_lock_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     client: Mapped[Client] = relationship()
+
+    @property
+    def writes_allowed(self) -> bool:
+        """The per-sheet "Allow writes to this sheet" setting (off by default)."""
+        return not self.protected
 
 
 class ColumnMapping(Base):

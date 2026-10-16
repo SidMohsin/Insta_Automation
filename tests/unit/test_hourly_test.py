@@ -212,8 +212,7 @@ def test_off_unless_flag_set(world):
 
 
 @pytest.mark.parametrize("change,reason", [
-    (lambda s: setattr(s, "is_test_copy", False), "not connected as a test copy"),
-    (lambda s: setattr(s, "protected", True), "not connected as a test copy"),
+    (lambda s: setattr(s, "protected", True), "writes are not allowed"),
     (lambda s: setattr(s, "status", "drifted"), "not 'mapped'"),
     (lambda s: setattr(s, "spreadsheet_title", "Dabur Tracker"), "title does not contain 'test'"),
 ])

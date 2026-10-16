@@ -7,7 +7,7 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -137,7 +137,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     app.state.sheets_reader_factory = sheets_reader_factory or (
         lambda sid: SheetsReader(settings.google_service_account_file, sid))
     # Phase 8 writer (read-write scope). Only used by the guarded apply, which refuses to run
-    # unless SHEETS_WRITE_ENABLED is on and the sheet is a test copy.
+    # unless SHEETS_WRITE_ENABLED is on and writes are allowed and approved for the sheet.
     app.state.sheets_writer_factory = sheets_writer_factory or (
         lambda sid: SheetsWriter(settings.google_service_account_file, sid))
 
@@ -822,13 +822,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
 
     @app.post("/sources", dependencies=[Depends(check_csrf)])
     def source_create(request: Request, client_id: int = Form(...), spreadsheet_id: str = Form(...),
-                      title: str = Form(""), tab: str = Form(...), is_test_copy: str = Form(""),
+                      title: str = Form(""), tab: str = Form(...),
                       user=Depends(current_user), db=Depends(get_db)):
         svc.require_client(db, user, client_id)
         try:
+            # Always connected read-only; a manager allows writes later on the sheet's page.
             source = src_svc.create_source(db, user, client_id, si.parse_spreadsheet_ref(spreadsheet_id), title,
-                                           tab, app.state.sheets_reader_factory(spreadsheet_id),
-                                           is_test_copy=bool(is_test_copy))
+                                           tab, app.state.sheets_reader_factory(spreadsheet_id))
         except (ValueError, src_svc.SourceError) as e:
             db.rollback()
             flash(request, "error", str(e))
@@ -837,7 +837,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             flash(request, "error", _sheet_error_text(e))
             return RedirectResponse("/sources", status_code=303)
         audit.record(db, "source.connect", actor=user, entity_type="sheet_source", entity_id=source.id,
-                     client_id=client_id, details={"tab": tab, "test_copy": bool(is_test_copy)})
+                     client_id=client_id, details={"tab": tab, "writes_allowed": False})
         return RedirectResponse(f"/sources/{source.id}", status_code=303)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
@@ -853,7 +853,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         return render(request, "source.html", user=user, source=source, fields=si.FIELDS,
                       mapping={mp.column_index: mp for mp in src_svc.mappings(db, source.id).values()},
                       scan=scan, rows=rows, status_filter=status, accounts=accounts,
-                      can_manage=True, plan_settings=pl.effective_settings(source),
+                      can_manage=True, can_allow_writes=svc.can_manage_clients(user),
+                      plan_settings=pl.effective_settings(source),
                       reach_options=pl.REACH_OPTIONS, engagement_options=pl.ENGAGEMENT_OPTIONS, plans=plans,
                       last_sync=last_sync, write_blockers=ss.write_blockers(settings, source),
                       approval_blockers=ss.approval_blockers(source), intervals=ss.INTERVALS,
@@ -937,27 +938,38 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/sync-now", dependencies=[Depends(check_csrf)])
-    def sync_now(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+    def sync_now(request: Request, source_id: int, background: BackgroundTasks, user=Depends(current_user),
+                 db=Depends(get_db)):
         source = _require_source(db, user, source_id)
         try:
             c = cipher()
         except CryptoError as e:
             flash(request, "error", f"Stored credentials cannot be read ({e}).")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
-        run = ss.run_source(db, source, cipher=c, settings=settings, graph_factory=app.state.graph_factory,
-                            reader_factory=app.state.sheets_reader_factory,
-                            writer_factory=app.state.sheets_writer_factory, trigger="manual", user=user)
-        if run is None:
+        # The lock and the 'running' run are taken HERE, so a second click (or the worker) is
+        # refused at once; only the work runs after the response, always releasing the lock.
+        started = ss.start_run(db, source, trigger="manual", user=user)
+        if started is None:
             flash(request, "error", "This sheet is being synchronized right now. Try again in a few minutes.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
-        label = "Dry run" if run.mode == "dry_run" else "Sync"
-        flash(request, "ok" if run.status in ("completed", "partial") else "error",
-              f"{label} {run.status}." + (f" {run.error_summary}" if run.error_summary else ""))
-        return RedirectResponse(f"/sheet-syncs/{run.id}", status_code=303)
+        background.add_task(_sync_in_background, started, c)
+        flash(request, "ok", "Sync started. This page updates by itself until it finishes; you can leave it.")
+        return RedirectResponse(f"/sheet-syncs/{started.run_id}", status_code=303)
+
+    def _sync_in_background(started, c):
+        try:
+            with session_factory() as db:
+                ss.execute_run(db, started, cipher=c, settings=settings, graph_factory=app.state.graph_factory,
+                               reader_factory=app.state.sheets_reader_factory,
+                               writer_factory=app.state.sheets_writer_factory)
+        except Exception as e:  # noqa: BLE001 - never crash the server; the run page shows the outcome
+            log.exception("Background sheet sync %s failed (%s)", started.run_id, type(e).__name__)
 
     @app.post("/sources/{source_id}/approve-writes", dependencies=[Depends(check_csrf)])
     def approve_writes(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):      # managers/admins approve; anyone may go back to dry run
+            raise svc.AccessDenied("approve writes")
         problems = ss.approval_blockers(source)
         if problems:
             flash(request, "error", "Writes cannot be approved yet: " + " ".join(problems))
@@ -977,6 +989,29 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         source = _require_source(db, user, source_id)
         _revoke_writes(db, source, user, "revoked by user")
         flash(request, "ok", "This sheet is back in dry-run mode.")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/allow-writes", dependencies=[Depends(check_csrf)])
+    def allow_writes(request: Request, source_id: int, allow: str = Form(""),
+                     user=Depends(current_user), db=Depends(get_db)):
+        """"Allow writes to this sheet" (off by default). Managers/admins only. Turning it on
+        writes nothing: the sheet still needs a dry run, write approval and the server switch.
+        Turning it off withdraws any approval immediately."""
+        source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("allow writes")
+        on = allow == "1"
+        if on == source.writes_allowed:
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        if not on:
+            _revoke_writes(db, source, user, "writes no longer allowed")
+        source.protected = not on
+        db.commit()
+        audit.record(db, "sheet.writes_allowed" if on else "sheet.writes_disallowed", actor=user,
+                     entity_type="sheet_source", entity_id=source.id, client_id=source.client_id,
+                     details={"spreadsheet_id": source.spreadsheet_id, "tab": source.tab_name})
+        flash(request, "ok", "Writes are allowed for this sheet. Run a dry run and approve writes before anything is written."
+              if on else "Writes are no longer allowed for this sheet. It is read-only again.")
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/add-columns", dependencies=[Depends(check_csrf)])
@@ -1017,8 +1052,10 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         outcomes = {}
         for i in items:
             outcomes[i.outcome] = outcomes.get(i.outcome, 0) + 1
+        stale = run.status == "running" and as_utc(run.started_at) < utcnow() - ss.LOCK_TTL
         return render(request, "sheet_sync.html", user=user, run=run, source=source, items=shown,
-                      outcomes=outcomes, outcome_filter=outcome, accounts=accounts, fields=si.FIELDS)
+                      outcomes=outcomes, outcome_filter=outcome, accounts=accounts, fields=si.FIELDS,
+                      stale=stale)
 
     @app.post("/sources/{source_id}/scan", dependencies=[Depends(check_csrf)])
     def source_scan(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):

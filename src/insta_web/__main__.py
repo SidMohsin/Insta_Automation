@@ -128,6 +128,51 @@ def healthcheck(settings) -> int:
     return 0 if s["status"] == "ok" else 1
 
 
+def backup(settings, dest: str, keep_days: int) -> int:
+    """Local verified backup, then (if OFFSITE_BACKUP_REMOTE is set) an off-site copy.
+    Exit 1 when the off-site copy fails, so systemd's OnFailure alert fires."""
+    from .ops import OffsiteError, backup_sqlite, offsite_copy
+    path = backup_sqlite(settings.database_url, dest, keep_days)
+    print(f"Backup written and verified: {path}")
+    if not settings.offsite_backup_remote:
+        print("Off-site copy: not configured (OFFSITE_BACKUP_REMOTE is empty).")
+        return 0
+    try:
+        target = offsite_copy(path, settings.offsite_backup_remote, settings.offsite_backup_keep_days)
+    except OffsiteError as e:
+        print(f"OFF-SITE COPY FAILED: {e}", file=sys.stderr)
+        return 1
+    print(f"Off-site copy written and verified by rclone: {target} "
+          f"(remote copies older than {settings.offsite_backup_keep_days} days removed)")
+    return 0
+
+
+def send_alert_command(unit: str) -> int:
+    """Post an alert to ALERT_WEBHOOK_URL (used by insta-alert@.service; `--unit test` checks the
+    setup). Reads settings leniently: an alert about a broken config must still go out."""
+    from .ops import alert_text, health_summary, send_alert
+    from .settings import _read_settings
+    settings, _ = _read_settings(None)
+    if not settings.alert_webhook_url:
+        print("ALERT_WEBHOOK_URL is not set; no alert was sent.", file=sys.stderr)
+        return 1
+    summary = None
+    if unit != "test":
+        try:
+            from .db import make_engine, make_session_factory
+            with make_session_factory(make_engine(settings.database_url))() as db:
+                summary = health_summary(db)
+        except Exception:  # noqa: BLE001 - still send the alert
+            summary = None
+    try:
+        send_alert(settings.alert_webhook_url, alert_text(unit, summary))
+    except (ValueError, RuntimeError) as e:
+        print(f"Alert not sent: {e}", file=sys.stderr)
+        return 1
+    print("Alert sent.")
+    return 0
+
+
 def sheet_sync_once(settings, source_id: int | None) -> int:
     """Run the general sheet sync once for one connected sheet (same service as the worker and
     'Sync now'). Writes only if the sheet is approved AND SHEETS_WRITE_ENABLED is on."""
@@ -212,7 +257,7 @@ def check_config(env_file=None) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="insta_web")
     p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity",
-                                       "hourly-test-sync", "sheet-sync", "healthcheck", "backup"])
+                                       "hourly-test-sync", "sheet-sync", "healthcheck", "backup", "alert"])
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--ssl-certfile", help="serve: TLS certificate (local HTTPS for OAuth redirect URIs)")
     p.add_argument("--ssl-keyfile", help="serve: TLS private key for --ssl-certfile")
@@ -221,6 +266,7 @@ def main(argv=None) -> int:
     p.add_argument("--source", type=int, help="sheet-sync: connected sheet (source) id")
     p.add_argument("--dest", default="data/backups", help="backup: destination folder")
     p.add_argument("--keep-days", type=int, default=30, help="backup: days of backups to keep")
+    p.add_argument("--unit", default="test", help="alert: failed systemd unit (default: send a test alert)")
     p.add_argument("--email", help="set-role: user email")
     p.add_argument("--role", choices=["ADMIN", "STUDIO_MANAGER", "CREATOR"], help="set-role: new role")
     args = p.parse_args(argv)
@@ -232,6 +278,8 @@ def main(argv=None) -> int:
         return 0
     if args.command == "check-config":
         return check_config()
+    if args.command == "alert":
+        return send_alert_command(args.unit)   # must work even when the config is broken
     try:
         settings = load_settings()
     except SettingsError as e:
@@ -255,10 +303,7 @@ def main(argv=None) -> int:
     if args.command == "healthcheck":
         return healthcheck(settings)
     if args.command == "backup":
-        from .ops import backup_sqlite
-        path = backup_sqlite(settings.database_url, args.dest, args.keep_days)
-        print(f"Backup written and verified: {path}")
-        return 0
+        return backup(settings, args.dest, args.keep_days)
 
     import uvicorn
     from .app import create_app

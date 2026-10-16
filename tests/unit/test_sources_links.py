@@ -278,7 +278,7 @@ def test_web_flow_connect_map_scan_read_only(world):
                                  "tab": "Tracker  Monthly Calendar"}, follow_redirects=False)
     sid = int(r.headers["location"].rsplit("/", 1)[1])
     page = c.get(f"/sources/{sid}").text
-    assert "protected (never written)" in page and "Live Link" in page and "formula" in page
+    assert "read-only (never written)" in page and "Live Link" in page and "formula" in page
     data = {"csrf_token": csrf, **{f"field_{k}": v for k, v in STD.items()}}
     c.post(f"/sources/{sid}/mapping", data=data)
     c.post(f"/sources/{sid}/scan", data={"csrf_token": csrf})

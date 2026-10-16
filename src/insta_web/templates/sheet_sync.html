@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}
 {% block title %}Sync run #{{ run.id }} · Instagram Reporting{% endblock %}
+{% block head %}{% if run.status == 'running' and not stale %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block crumbs %}<a href="/sources">Sheets</a><span class="sep">/</span><a href="/sources/{{ source.id }}">{{ source.tab_name }}</a><span class="sep">/</span><span class="here">Sync run #{{ run.id }}</span>{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -11,6 +12,8 @@
   </div>
   <div class="actions"><a class="btn secondary" href="/sources/{{ source.id }}">{{ icon('back') }}Back to the sheet</a></div>
 </div>
+{% if run.status == 'running' and not stale %}<div class="callout info">{{ icon('refresh') }}<div><strong>Running in the background.</strong> This page refreshes every 5 seconds until the sync finishes. You can leave it; the sync continues.</div></div>
+{% elif stale %}<div class="callout error">{{ icon('alert') }}<div>This sync stopped without finishing (for example the server restarted). Nothing more will happen for this run; the next sync starts fresh.</div></div>{% endif %}
 {% if run.error_summary %}<div class="callout {{ 'error' if run.status in ('failed', 'blocked') else 'warn' }}">{{ icon('alert') }}<div>{{ run.error_summary }}</div></div>{% endif %}
 {% if run.mode == 'dry_run' and run.blocked_reasons %}<div class="callout info small">{{ icon('lock') }}<div>Why this was a dry run:<ul>{% for b in run.blocked_reasons %}<li>{{ b }}</li>{% endfor %}</ul></div></div>{% endif %}
 <div class="stats">

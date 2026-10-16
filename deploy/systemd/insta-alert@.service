@@ -1,8 +1,12 @@
-# Alert hook. Replace ALERT_TO and make sure the server can send mail (or swap the command for
-# a chat webhook). Receives the failing unit name as %i.
+# Alert hook: posts a short message to ALERT_WEBHOOK_URL (Google Chat or Slack incoming webhook,
+# set in .env; see docs/DEPLOYMENT.md "Alerts"). Receives the failing unit name as %i.
+# Test it: sudo -u insta /srv/insta/app/.venv/bin/python -m insta_web alert --unit test
 [Unit]
 Description=Instagram Reporting alert for %i
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'journalctl -u %i -n 30 --no-pager | mail -s "Instagram Reporting: %i failed" ALERT_TO'
+User=insta
+WorkingDirectory=/srv/insta/app
+EnvironmentFile=/srv/insta/app/.env
+ExecStart=/srv/insta/app/.venv/bin/python -m insta_web alert --unit %i

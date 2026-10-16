@@ -201,7 +201,7 @@ user_identities, meta_callback_receipts, one-running-run-per-account index). Bac
 **Sheets** page -> choose the client, paste the sheet URL -> **Check access** -> pick the tab.
 - Access uses the service account with the **read-only** Google scope (`spreadsheets.readonly`);
   the tool cannot write to these sheets. Share the sheet with the service-account email (Viewer).
-  New sheets are **protected** unless explicitly marked as a test copy.
+  New sheets are **read-only**; only a manager can turn on *Allow writes to this sheet* (section 17).
 - Inspection finds the header row, flags formula columns and proposes a field per column
   (post link, brand, content type, date, 7-day metrics). Nothing is used until **Confirm mapping**;
   formula columns can never receive values; a post-link column is required.
@@ -229,9 +229,10 @@ header and mapping, matches links, and stores a reviewable plan; it makes **no w
   columns without a stated age not planned.
 - Migration `0006_write_plans` (additive). Applying a plan is Phase 8 (not implemented).
 
-## 12. Guarded apply (Phase 8, test copies only)
-Writing is **off** unless `SHEETS_WRITE_ENABLED=1` is in `.env`, and it only works on sheets connected
-as a **test copy** (shared with the service account as Editor). Client sheets stay protected.
+## 12. Guarded apply (Phase 8)
+Writing is **off** unless `SHEETS_WRITE_ENABLED=1` is in `.env`, and it only works on sheets where a
+manager turned on **Allow writes to this sheet** and writes were approved after a dry run (shared with
+the service account as Editor). Every other sheet stays read-only.
 On a preview: tick "I reviewed all N proposed cells" -> **Apply**. The apply:
 - refuses stale previews (> 24 h), changed headers/mappings, or a different number of proposals;
 - re-reads every target cell and its row's link first: cells filled, edited, turned into formulas,
@@ -346,8 +347,8 @@ developer or tester) can complete the login. Steps:
 (brand *Pinecap Test*), the `V` formula `=(U{row}/T{row})*100`, and empty `Q` (link) and `S/T/U`
 (7-day) cells. Google Sheets: **File → Import → Upload** the CSV → *Create new spreadsheet*; rename the
 tab (e.g. `Tracker`), paste real Reel links in column Q, and share the file with the service-account
-email (Viewer to read; Editor only when a write test is approved). Connect it on **Sheets** with
-*This spreadsheet is a test copy* ticked. `tests/unit/test_tracker_template.py` keeps the template
+email (Viewer to read; Editor only when a write test is approved). Connect it on **Sheets**; a
+manager then turns on *Allow writes to this sheet* on its page. `tests/unit/test_tracker_template.py` keeps the template
 mapping identical to the real Tracker.
 
 ## 15. Sign in with Instagram (Instagram API with Instagram Login)
@@ -440,7 +441,7 @@ and *changes between two captures*, which are **not** last-hour activity.
   `scripts/run_worker.ps1` → `worker --once`), after the normal cycle, under the same lease. Each run
   takes a fresh insights capture (trigger `hourly_test`, stored as normal append-only snapshots) for
   the posts linked in that sheet, then writes, reads back and audits (`sheet.hourly_test_sync`).
-- Isolation: only `HOURLY_TEST_SHEET_ID`; that sheet must be connected as a test copy, mapped, and
+- Isolation: only `HOURLY_TEST_SHEET_ID`; that sheet must have writes allowed, be mapped, and
   have "test" in both its stored and live title; a changed link, a formula or a changed header blocks
   the write. Independent of `SHEETS_WRITE_ENABLED` (which stays off).
 - Run once by hand: `python -m insta_web hourly-test-sync`.
@@ -466,9 +467,11 @@ captures (often 0 then a jump because of reporting lag), it can be negative (Met
 and reach changes are not additive. A missing/unsupported metric is stored as such and never
 replaces a valid value or becomes 0.
 
-### Setup (any member of the client: workers set up the sheets they keep)
+### Setup (workers set up the sheets they keep; a manager/admin allows and approves writes)
 1. **Sheets**: in Google Sheets click *Share* and add the service-account email shown on the page (Copy
-   button) as **Editor**, then paste the sheet link and **Check access** → pick the tab → **This spreadsheet is a test copy** for test sheets.
+   button) as **Editor**, then paste the sheet link and **Check access** → pick the tab. The sheet is
+   connected **read-only**. When it should be filled automatically, a **manager or admin** turns on
+   **Allow writes to this sheet** on its page (off by default; turning it off withdraws any approval).
 2. **Column mapping**: the header row is detected (first 15 rows); suggestions can be changed. Map the
    post-link column (required), any 7-day columns, and any lifetime / previous / change / captured-at
    columns. Formula, manual-metric and unrelated columns cannot be mapped. Column letters and order
@@ -478,10 +481,12 @@ replaces a valid value or becomes 0.
    write permission as a sync).
 3. **Automatic sync** panel: tick *Synchronize automatically*, choose the interval (every hour, 6 h
    (default), 12 h, 24 h), the lifetime policy, and whether 7-day values are written automatically.
-4. **Sync now** runs a **dry run** (the default mode): the run page lists every row and cell with the
-   value it *would* write and why other rows/cells are skipped. Nothing is written.
-5. **Approve writes for this sheet** (after a successful dry run at most 7 days old, same header layout).
-   In this release only sheets connected as a test copy can be approved. Writes still need the
+4. **Sync now** runs a **dry run** (the default mode) in the background: the run page refreshes itself
+   until it finishes, then lists every row and cell with the value it *would* write and why other
+   rows/cells are skipped. Nothing is written. A second click while it runs is refused (one sync per
+   sheet); a sync cut off by a server restart is shown as *interrupted* and the next sync starts fresh.
+5. **Approve writes for this sheet** (manager or admin only, after a successful dry run at most 7 days
+   old, same header layout; workers see "ask a manager or admin"). Only sheets with **Allow writes to this sheet** on can be approved. Writes still need the
    server-wide `SHEETS_WRITE_ENABLED=1`; with it off every run stays a dry run (the page says why).
    Re-confirming the mapping withdraws the approval; **Back to dry run** withdraws it manually.
 

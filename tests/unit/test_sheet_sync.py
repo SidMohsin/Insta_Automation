@@ -19,7 +19,7 @@ from insta_web import sources as src_svc
 from insta_web import worker as wk
 from insta_web.__main__ import migrate
 from insta_web.app import create_app
-from insta_web.db import make_engine, make_session_factory
+from insta_web.db import make_engine, make_session_factory, utcnow
 from insta_web.security import TokenCipher, generate_key
 from insta_web.settings import Settings
 
@@ -178,10 +178,10 @@ def world(tmp_path):
         db.commit()
         ids.update(admin=admin.id, ca=ca.id, cb=cb.id, alpha=accs["alpha"].id, beta=accs["beta"].id)
         # connect + map the shared sheet (client A) through the real services
-        src = src_svc.create_source(db, admin, ca.id, SID, "Shared Test Tracker", TAB, book, is_test_copy=True)
+        src = src_svc.create_source(db, admin, ca.id, SID, "Shared Test Tracker", TAB, book, allow_writes=True)
         src_svc.confirm_mapping(db, admin, src, CHOICES)
         other = src_svc.create_source(db, admin, cb.id, OTHER_SID, "Other Client Test", TAB, other_book,
-                                      is_test_copy=True)
+                                      allow_writes=True)
         src_svc.confirm_mapping(db, admin, other, {1: "live_link", 4: "lifetime_views"})
         ids.update(src=src.id, other=other.id)
     meta.insights.update({"M_ALPHA1": {"views": 100, "reach": 80, "total_interactions": 10},
@@ -397,9 +397,9 @@ def test_approval_rules(world):
         src = db.get(m.SheetSource, world["ids"]["src"])
         assert ss.approval_blockers(src, NOW) == []
         assert ss.approval_blockers(src, NOW + timedelta(days=8))        # stale dry run
-        src.is_test_copy, src.protected = False, True
-        assert any("test copy" in b for b in ss.approval_blockers(src, NOW))
-        src.is_test_copy, src.protected = True, False
+        src.protected = True                                              # "Allow writes" off
+        assert any("Writes are not allowed" in b for b in ss.approval_blockers(src, NOW))
+        src.protected = False
         src.sync_mode, src.write_approved_fingerprint = "write", "OTHER"
         assert any("different header layout" in b for b in ss.write_blockers(Settings(sheets_write_enabled=True), src))
 
@@ -520,8 +520,11 @@ def csrf_of(html):
 
 def web(world, email, role, member_of=None):
     books = {SID: world["book"], OTHER_SID: world["other_book"]}
+
+    def book(sid):                       # stored ids, or a full sheet URL typed into the connect form
+        return books.get(sid) or books[si.parse_spreadsheet_ref(sid)]
     app = create_app(world["settings"], session_factory=world["sf"], graph_factory=world["meta"].factory,
-                     sheets_reader_factory=lambda sid: books[sid], sheets_writer_factory=lambda sid: books[sid])
+                     sheets_reader_factory=book, sheets_writer_factory=book)
     c = TestClient(app)
     c.post("/dev/login", data={"email": email, "role": role, "csrf_token": csrf_of(c.get("/dev/login").text)})
     if member_of:
@@ -561,22 +564,27 @@ def test_web_settings_sync_now_approval_and_audit(world):
 
 
 def test_worker_sets_up_own_client_sheet_but_never_another_clients(world):
-    """Workers keep the sheets: a member of the client can configure, dry-run and approve its
-    sheet; everything of another client stays invisible (404), including direct requests."""
+    """Workers keep the sheets: a member of the client can configure and dry-run its sheet, but
+    only a manager/admin approves writes; everything of another client stays invisible (404)."""
     c, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
     sid = world["ids"]["src"]
     page = c.get(f"/sources/{sid}").text
-    assert "Sync now" in page and "Save sync settings" in page and "Approve writes" in page
+    assert "Sync now" in page and "Save sync settings" in page and "ask a manager or admin to review it" in page
+    assert "Approve writes for this sheet</button>" not in page
     r = c.post(f"/sources/{sid}/sync-settings", data={"csrf_token": csrf, "sync_enabled": "1",
                                                       "sync_interval_minutes": "360", "lifetime_policy": "refresh"})
     assert "settings saved" in r.text
     r = c.post(f"/sources/{sid}/sync-now", data={"csrf_token": csrf})
     assert r.status_code == 200 and "Dry run" in r.text
     run_id = int(re.search(r"Dry run #(\d+)", r.text).group(1))
-    assert "Writes approved" in c.post(f"/sources/{sid}/approve-writes", data={"csrf_token": csrf}).text
+    assert c.post(f"/sources/{sid}/approve-writes", data={"csrf_token": csrf}).status_code == 404
+    mgr, mcsrf = web(world, "mgr@x.com", "STUDIO_MANAGER", member_of="ca")
+    assert "Writes approved" in mgr.post(f"/sources/{sid}/approve-writes", data={"csrf_token": mcsrf}).text
     with world["sf"]() as db:
         a = db.scalar(select(m.AuditLog).where(m.AuditLog.action == "sheet.write_approved"))
-        assert a.actor_user_id == db.scalar(select(m.User.id).where(m.User.email == "cr@x.com"))
+        assert a.actor_user_id == db.scalar(select(m.User.id).where(m.User.email == "mgr@x.com"))
+    assert "This sheet is back in dry-run mode" in c.post(f"/sources/{sid}/revoke-writes",
+                                                          data={"csrf_token": csrf}).text   # anyone may stop writes
     other = world["ids"]["other"]
     for path in (f"/sources/{other}/sync-now", f"/sources/{other}/sync-settings", f"/sources/{other}/approve-writes",
                  f"/sources/{other}/add-columns", f"/sources/{other}/mapping"):
@@ -623,10 +631,10 @@ def test_second_tab_of_same_spreadsheet_is_independent(world):
     with world["sf"]() as db:
         admin = db.get(m.User, world["ids"]["admin"])
         with pytest.raises(src_svc.SourceError):                         # same tab twice is refused
-            src_svc.create_source(db, admin, world["ids"]["ca"], SID, "Shared", TAB, tab2, is_test_copy=True)
+            src_svc.create_source(db, admin, world["ids"]["ca"], SID, "Shared", TAB, tab2, allow_writes=True)
         db.rollback()
         s2 = src_svc.create_source(db, admin, world["ids"]["ca"], SID, "Shared", "Second tab", tab2,
-                                   is_test_copy=True)
+                                   allow_writes=True)
         src_svc.confirm_mapping(db, admin, s2, CHOICES)
         s2.sync_mode, s2.write_approved_fingerprint = "write", s2.header_fingerprint
         db.commit()
@@ -697,8 +705,8 @@ def test_add_columns_needs_write_permission_and_empty_cells(world):
         src.sync_mode, src.write_approved_fingerprint = "write", src.header_fingerprint
         with pytest.raises(ss.SetupError, match="Already mapped"):
             ss.add_columns(db, src, admin, ["lifetime_views"], settings, world["other_book"], world["other_book"])
-        src.is_test_copy, src.protected = False, True
-        with pytest.raises(ss.SetupError, match="test copy"):
+        src.protected = True                                              # "Allow writes" off
+        with pytest.raises(ss.SetupError, match="Writes are not allowed"):
             ss.add_columns(db, src, admin, ["lifetime_reach"], settings, world["other_book"], world["other_book"])
     assert world["other_book"].writes == []
 
@@ -732,3 +740,121 @@ def test_top_posts_page_renders_for_members_only(world):
     table = page.split("<th>#</th>", 1)[1]
     assert table.index("@beta") < table.index("@alpha")                   # 200 views ranks above 100
     assert "Nothing to rank yet" in c.get("/reports?view=top&sort=views_7d&account_id=999").text
+
+
+# ------------------------------------------------------------------ "Allow writes to this sheet"
+def test_connected_sheets_are_read_only_even_if_old_test_copy_field_is_posted(world):
+    c, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
+    r = c.post("/sources", data={"csrf_token": csrf, "client_id": world["ids"]["ca"], "title": "Shared",
+                                 "spreadsheet_id": f"https://docs.google.com/spreadsheets/d/{SID}/edit",
+                                 "tab": "Second tab", "is_test_copy": "1"})
+    assert r.status_code == 200 and "read-only (never written)" in r.text
+    with world["sf"]() as db:
+        src = db.scalar(select(m.SheetSource).where(m.SheetSource.tab_name == "Second tab"))
+        assert src.protected and not src.writes_allowed
+        legacy = db.get(m.SheetSource, world["ids"]["src"])
+        legacy.is_test_copy, legacy.protected = True, True               # old label grants nothing
+        assert any("Writes are not allowed" in b for b in ss.write_blockers(Settings(sheets_write_enabled=True), legacy))
+
+
+def test_only_managers_allow_writes_and_turning_off_withdraws_approval(world):
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:
+        db.get(m.SheetSource, sid).protected = True                      # start read-only
+        db.commit()
+    cr, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
+    page = cr.get(f"/sources/{sid}").text
+    assert "Allow writes to this sheet" in page and "Ask a manager" in page and 'name="allow"' not in page
+    assert cr.post(f"/sources/{sid}/allow-writes", data={"csrf_token": csrf, "allow": "1"}).status_code == 404
+    mgr, mcsrf = web(world, "mgr@x.com", "STUDIO_MANAGER", member_of="ca")
+    r = mgr.post(f"/sources/{sid}/allow-writes", data={"csrf_token": mcsrf, "allow": "1"})
+    assert "Writes are allowed for this sheet" in r.text
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert src.writes_allowed and src.sync_mode == "dry_run"          # allowing approves nothing
+        assert any("writes have not been approved" in b for b in ss.write_blockers(Settings(sheets_write_enabled=True), src))
+    sync(world)                                                          # dry run, then approval
+    assert cr.post(f"/sources/{sid}/approve-writes", data={"csrf_token": csrf}).status_code == 404
+    assert "Writes approved" in mgr.post(f"/sources/{sid}/approve-writes", data={"csrf_token": mcsrf}).text
+    r = mgr.post(f"/sources/{sid}/allow-writes", data={"csrf_token": mcsrf, "allow": "0"})
+    assert "no longer allowed" in r.text
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert not src.writes_allowed and src.sync_mode == "dry_run" and src.write_approved_fingerprint is None
+        actions = [a for (a,) in db.execute(select(m.AuditLog.action).order_by(m.AuditLog.id))]
+        assert actions.index("sheet.writes_allowed") < actions.index("sheet.write_approved") \
+            < actions.index("sheet.write_revoked") < actions.index("sheet.writes_disallowed")
+    run = sync(world, write_enabled=True)
+    assert run.mode == "dry_run" and world["book"].writes == []          # nothing written once off
+
+
+# ------------------------------------------------------------------ Sync now in the background
+def test_sync_now_runs_in_background_and_refuses_duplicates(world):
+    c, csrf = web(world, "admin@x.com", "ADMIN")
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:                                            # a sync already holds the sheet
+        assert ss.acquire_lock(db, sid, "worker", utcnow())
+    r = c.post(f"/sources/{sid}/sync-now", data={"csrf_token": csrf})
+    assert "being synchronized right now" in r.text
+    with world["sf"]() as db:
+        assert db.scalar(select(m.SheetSyncRun.id).where(m.SheetSyncRun.source_id == sid)) is None
+        ss.release_lock(db, sid, "worker")
+    r = c.post(f"/sources/{sid}/sync-now", data={"csrf_token": csrf})   # TestClient runs the task inline
+    assert "Sync started" in r.text and "Nothing was written to the sheet" in r.text
+    with world["sf"]() as db:
+        run = db.scalar(select(m.SheetSyncRun).where(m.SheetSyncRun.source_id == sid))
+        src = db.get(m.SheetSource, sid)
+        assert run.status == "completed" and run.trigger == "manual" and src.sync_lock_holder is None
+
+
+def test_interrupted_run_is_reported_not_left_running(world):
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:
+        started = ss.start_run(db, db.get(m.SheetSource, sid), trigger="manual", now=utcnow() - timedelta(hours=1))
+    c, _ = web(world, "admin@x.com", "ADMIN")
+    page = c.get(f"/sheet-syncs/{started.run_id}").text                  # process died: lock expired
+    assert "stopped without finishing" in page and 'http-equiv="refresh"' not in page
+    assert sync(world, now=utcnow()).status == "completed"               # next sync takes over
+    with world["sf"]() as db:
+        old = db.get(m.SheetSyncRun, started.run_id)
+        assert old.status == "failed" and old.error_summary == ss.INTERRUPTED
+
+
+def test_running_page_refreshes_itself(world):
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:
+        started = ss.start_run(db, db.get(m.SheetSource, sid), trigger="manual")
+    c, _ = web(world, "admin@x.com", "ADMIN")
+    page = c.get(f"/sheet-syncs/{started.run_id}").text
+    assert "Running in the background" in page and 'http-equiv="refresh"' in page
+
+
+@pytest.mark.parametrize("missing", ["global switch", "approval", "header fingerprint", "allow writes", "mapping"])
+def test_allow_writes_never_bypasses_any_other_gate(world, missing):
+    """Allow writes is necessary, never sufficient: drop any one gate and the sync stays a dry
+    run that writes nothing (the same rules guard manual apply and Add missing columns)."""
+    sync(world)                                                          # successful dry run
+    approve(world)
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, world["ids"]["src"])
+        assert src.writes_allowed
+        if missing == "approval":
+            src.sync_mode, src.write_approved_fingerprint = "dry_run", None
+        elif missing == "header fingerprint":
+            src.write_approved_fingerprint = "approved-for-an-older-header"
+        elif missing == "allow writes":
+            src.protected = True
+        elif missing == "mapping":
+            src.status = "drifted"
+        db.commit()
+        blockers = ss.write_blockers(Settings(sheets_write_enabled=missing != "global switch"), src)
+        assert len(blockers) == 1                                        # exactly the dropped gate
+    run = sync(world, write_enabled=missing != "global switch")
+    assert run.mode == "dry_run" and world["book"].writes == []
+
+
+def test_all_gates_open_writes_positive_control(world):
+    sync(world)
+    approve(world)
+    run = sync(world, write_enabled=True)
+    assert run.mode == "write" and world["book"].writes                  # the gates above are real

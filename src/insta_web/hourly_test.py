@@ -16,7 +16,7 @@ values still go only through the reviewed, guarded apply.
 
 Isolation (all must hold, checked on every run):
 - HOURLY_TEST_SHEET_ID is set (empty = feature off) and is the ONLY spreadsheet ever written.
-- That spreadsheet is connected in the app as a test copy, not protected, mapped, and both its
+- That spreadsheet is connected in the app with writes allowed, is mapped, and both its
   stored title and its live title contain "test".
 - All seven headers are found exactly in the header row (old or renamed headers block every
   write); a column that is mapped, holds a
@@ -139,8 +139,8 @@ def run(db: Session, cipher, settings, graph_factory, reader_factory, writer_fac
                                          f"(found {len(sources)})"))
     source = sources[0]
     tab = source.tab_name
-    if not source.is_test_copy or source.protected:
-        return _record(db, _blocked(sid, "spreadsheet is not connected as a test copy", tab))
+    if not source.writes_allowed:
+        return _record(db, _blocked(sid, "writes are not allowed for this spreadsheet", tab))
     if source.status != "mapped":
         return _record(db, _blocked(sid, f"sheet mapping status is '{source.status}', not 'mapped'", tab))
     if "test" not in (source.spreadsheet_title or "").lower():

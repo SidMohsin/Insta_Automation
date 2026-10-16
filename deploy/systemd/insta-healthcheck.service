@@ -1,5 +1,5 @@
 # Exits non-zero when the worker is stale, a sheet sync failed/overdue, or an account needs
-# reconnecting. OnFailure= runs the alert unit (configure its command for your mail/chat).
+# reconnecting. OnFailure= runs the alert unit (posts to ALERT_WEBHOOK_URL).
 [Unit]
 Description=Instagram Reporting health check
 OnFailure=insta-alert@%n.service

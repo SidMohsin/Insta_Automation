@@ -118,7 +118,7 @@ def test_blocked_unless_writes_enabled_test_copy_fresh_and_reviewed(world):
     w = FakeWriter()
     with pytest.raises(ap.ApplyBlocked, match="writes are disabled"):          # default off
         run_apply(world, p.id, w, WRITES_OFF)
-    with pytest.raises(ap.ApplyBlocked, match="protected"):                     # not a test copy
+    with pytest.raises(ap.ApplyBlocked, match="Writes are not allowed"):        # writes not allowed
         run_apply(world, p.id, w)
     make_test_copy(world)
     with pytest.raises(ap.ApplyBlocked, match="does not match"):                # reviewed count differs

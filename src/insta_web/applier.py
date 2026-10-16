@@ -2,7 +2,7 @@
 
 Gates (all must pass, otherwise nothing is read or written):
 - SHEETS_WRITE_ENABLED is on (off by default)
-- the source is marked as a TEST COPY and is not protected
+- a manager allowed writes to the sheet ("Allow writes to this sheet") and writes are approved
 - the source mapping is confirmed and the plan was built from the current mapping/header
 - the plan is a fresh preview (built within MAX_PLAN_AGE)
 - the reviewer confirms the exact number of proposed cells shown in the preview
@@ -52,8 +52,8 @@ def blockers(settings, source: m.SheetSource, plan: m.WritePlan, now=None) -> li
     out = []
     if not settings.sheets_write_enabled:
         out.append("Sheet writes are disabled on this server (SHEETS_WRITE_ENABLED is off).")
-    if not source.is_test_copy or source.protected:
-        out.append("This sheet is protected. Only sheets connected as a test copy can be written.")
+    if not source.writes_allowed:
+        out.append(src_svc.WRITES_NOT_ALLOWED)
     elif source.sync_mode != "write" or source.write_approved_fingerprint != source.header_fingerprint:
         # Same rule for every write path (manual apply, automatic sync, add columns).
         out.append("This sheet is not approved for writes: run a dry run on its page and approve writes first.")
