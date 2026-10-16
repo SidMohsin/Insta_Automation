@@ -16,6 +16,8 @@ Value rules (see docs/WEB_APP_PLAN.md, workbook review):
 - Duplicate post links: only the first row (lowest row number) can receive values; later rows
   are flagged duplicate with a pointer to the first.
 """
+from dataclasses import dataclass
+
 from sqlalchemy.orm import Session
 
 from . import links as lk
@@ -98,6 +100,51 @@ def _no_milestone_reason(media: m.Media, now) -> str:
     return "no 7-day capture recorded (the worker must run between 168 h and 192 h after publishing)"
 
 
+@dataclass
+class SevenDay:
+    decision: str
+    reason: str
+    proposed_value: str | None = None
+    milestone: object = None
+
+
+def decide_7d(field: str, header: str, existing, formula, res, first_row_of: dict, settings: dict,
+              milestone, media, now) -> SevenDay:
+    """The single 7-day cell decision used by the manual preview AND the automatic sync.
+    `milestone`/`media` are only consulted for matched, non-duplicate post rows."""
+    metrics = source_metrics(field, settings)
+    if isinstance(formula, str) and formula.startswith("="):
+        return SevenDay(FORMULA_CELL, "cell contains a formula; never written")
+    if res.duplicate:
+        return SevenDay(DUPLICATE, f"same post as row {first_row_of[res.shortcode]}; only that row is planned")
+    if res.status != lk.MATCHED:
+        return SevenDay(UNMATCHED, f"{res.status.replace('_', ' ')}" + (f": {res.detail}" if res.detail else ""))
+    if si.detect_age(header) is None and not settings["allow_ageless_columns"]:
+        return SevenDay(AGELESS, "destination header states no measurement age; enable 'allow ageless columns' "
+                                 "to plan it")
+    mv = milestone
+    if mv is None:
+        return SevenDay(NO_MILESTONE, _no_milestone_reason(media, now))
+    if mv.is_late and not settings["include_late"]:
+        return SevenDay(LATE, f"late value available (captured at {mv.age_hours:.1f} h); excluded by the "
+                              f"'include late values' setting", milestone=mv)
+    parts = [mv.values.get(x) for x in metrics]
+    bad = [x for x, p in zip(metrics, parts) if p is None or p[0] != m.SNAP_OK or p[1] is None]
+    if bad:
+        status = {x: (mv.values.get(x) or ("not captured",))[0] for x in bad}
+        return SevenDay(UNAVAILABLE, "metric not available in the 7-day capture: "
+                        + ", ".join(f"{k} ({v})" for k, v in status.items()), milestone=mv)
+    value = sum(p[1] for p in parts)
+    late_note = f" (late capture at {mv.age_hours:.1f} h)" if mv.is_late else ""
+    if is_blank(existing):
+        return SevenDay(PROPOSE, f"blank cell; 7-day value captured at {mv.age_hours:.1f} h{late_note}",
+                        fmt(value), mv)
+    if same_value(existing, value):
+        return SevenDay(SAME, "cell already holds this value; nothing to write", fmt(value), mv)
+    return SevenDay(CONFLICT, f"cell already holds {str(existing)[:40]!r}; preserved, never overwritten",
+                    fmt(value), mv)
+
+
 def build_plan(db: Session, user: m.User | None, source: m.SheetSource, reader, now=None) -> m.WritePlan:
     now = now or utcnow()
     if source.status != "mapped":
@@ -161,51 +208,16 @@ def build_plan(db: Session, user: m.User | None, source: m.SheetSource, reader, 
                                  existing_value=None if is_blank(existing) else str(existing)[:200],
                                  decision="", reason="")
             items.append(it)
-            if isinstance(formula, str) and formula.startswith("="):
-                it.decision, it.reason = FORMULA_CELL, "cell contains a formula; never written"
-                continue
-            if res.duplicate:
-                it.decision, it.reason = DUPLICATE, f"same post as row {first_row_of[res.shortcode]}; only that row is planned"
-                continue
-            if res.status != lk.MATCHED:
-                it.decision = UNMATCHED
-                it.reason = f"{res.status.replace('_', ' ')}" + (f": {res.detail}" if res.detail else "")
-                continue
-            if si.detect_age(headers[mp.column_index]) is None and not settings["allow_ageless_columns"]:
-                it.decision = AGELESS
-                it.reason = "destination header states no measurement age; enable 'allow ageless columns' to plan it"
-                continue
-            if res.media_id not in milestone_cache:
+            if res.status == lk.MATCHED and not res.duplicate and res.media_id not in milestone_cache:
                 milestone_cache[res.media_id] = ms.milestone_for(db, res.media_id)
                 media_cache[res.media_id] = db.get(m.Media, res.media_id)
-            mv = milestone_cache[res.media_id]
-            if mv is None:
-                it.decision, it.reason = NO_MILESTONE, _no_milestone_reason(media_cache[res.media_id], now)
-                continue
-            it.milestone_captured_at, it.milestone_age_hours, it.milestone_late = \
-                as_utc(mv.captured_at), mv.age_hours, mv.is_late
-            if mv.is_late and not settings["include_late"]:
-                it.decision = LATE
-                it.reason = (f"late value available (captured at {mv.age_hours:.1f} h); excluded by the "
-                             f"'include late values' setting")
-                continue
-            parts = [mv.values.get(x) for x in metrics]
-            bad = [x for x, p in zip(metrics, parts) if p is None or p[0] != m.SNAP_OK or p[1] is None]
-            if bad:
-                status = {x: (mv.values.get(x) or ("not captured",))[0] for x in bad}
-                it.decision = UNAVAILABLE
-                it.reason = "metric not available in the 7-day capture: " + ", ".join(f"{k} ({v})" for k, v in status.items())
-                continue
-            value = sum(p[1] for p in parts)
-            it.proposed_value = fmt(value)
-            late_note = f" (late capture at {mv.age_hours:.1f} h)" if mv.is_late else ""
-            if is_blank(existing):
-                it.decision, it.reason = PROPOSE, f"blank cell; 7-day value captured at {mv.age_hours:.1f} h{late_note}"
-            elif same_value(existing, value):
-                it.decision, it.reason = SAME, "cell already holds this value; nothing to write"
-            else:
-                it.decision = CONFLICT
-                it.reason = f"cell already holds {str(existing)[:40]!r}; preserved, never overwritten"
+            d = decide_7d(mp.field, headers[mp.column_index], existing, formula, res, first_row_of, settings,
+                          milestone_cache.get(res.media_id), media_cache.get(res.media_id), now)
+            it.decision, it.reason, it.proposed_value = d.decision, d.reason, d.proposed_value
+            if d.milestone is not None:
+                mv = d.milestone
+                it.milestone_captured_at, it.milestone_age_hours, it.milestone_late = \
+                    as_utc(mv.captured_at), mv.age_hours, mv.is_late
 
     counts = {d: 0 for d in DECISIONS}
     for it in items:

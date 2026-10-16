@@ -6,13 +6,19 @@
   <div class="titles">
     <div class="eyebrow">Google Sheets</div>
     <h1 class="page-title">Client sheets</h1>
-    <p class="page-sub">Sheets are read with a read-only Google permission. Share each sheet with the service account
-    (Viewer is enough to inspect and match). Nothing is written to client sheets.</p>
+    <p class="page-sub">Connect your client's existing sheet once: paste its link, pick the tab, check the columns.
+    After that, paste post links into the sheet and the app fills the mapped columns on schedule.</p>
   </div>
 </div>
 
 <section class="section">
 {% if can_manage and clients %}
+{% if service_account_email %}
+<div class="callout info small">{{ icon('info') }}<div><strong>Step 1 (once per sheet):</strong> in Google Sheets click <em>Share</em>, add
+<code id="sa-email">{{ service_account_email }}</code>
+<button type="button" class="btn link small" onclick="navigator.clipboard.writeText(document.getElementById('sa-email').textContent);this.textContent='Copied'">Copy</button>
+as <strong>Editor</strong> and untick "Notify people". <strong>Step 2:</strong> paste the sheet link below.</div></div>
+{% endif %}
 <form method="post" action="/sources/validate" class="filters">
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <div class="field" style="flex:0 1 220px"><label for="src-client">Client</label><select id="src-client" name="client_id">{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div>
@@ -26,16 +32,18 @@
 <div class="section-head"><h2 class="section-title">Connected tabs</h2>{% if sources %}<span class="meta">{{ sources|length }} tab(s)</span>{% endif %}</div>
 {% if sources %}
 <div class="table-wrap"><table>
-<thead><tr><th>Client</th><th>Spreadsheet / tab</th><th>Write policy</th><th>Status</th><th>Inspected (UTC)</th></tr></thead>
+<thead><tr><th>Client</th><th>Spreadsheet / tab</th><th>Write policy</th><th>Status</th><th>Automatic sync</th><th>Inspected (UTC)</th></tr></thead>
 <tbody>
 {% for s in sources %}<tr>
 <td>{{ s.client.name }}</td>
 <td><a href="/sources/{{ s.id }}"><strong>{{ s.spreadsheet_title or s.spreadsheet_id }}</strong> / {{ s.tab_name }}</a></td>
 <td>{% if s.is_test_copy %}<span class="pill run-partial">test copy</span>{% else %}<span class="pill disabled">protected</span>{% endif %}</td>
 <td><span class="pill {{ 'run-success' if s.status == 'mapped' else 'run-partial' }}">{{ s.status }}</span></td>
+<td class="small">{% if s.sync_enabled %}<span class="pill active">on</span> <span class="muted">{{ 'write' if s.sync_mode == 'write' else 'dry run' }}</span>{% else %}<span class="pill disabled">off</span>{% endif %}
+{% if s.last_sync_at %}<span class="sub">last {{ s.last_sync_status }} {{ s.last_sync_at.strftime('%m-%d %H:%M') }}</span>{% endif %}</td>
 <td class="small num muted">{{ s.inspected_at.strftime('%Y-%m-%d %H:%M') if s.inspected_at else '' }}</td>
 </tr>{% endfor %}
 </tbody></table></div>
-{% else %}<div class="empty"><strong>No sheets connected yet</strong>{% if can_manage %}Check access to a client sheet above to connect one of its tabs.{% else %}An admin or studio manager connects client sheets; connected sheets for your clients will appear here.{% endif %}</div>{% endif %}
+{% else %}<div class="empty"><strong>No sheets connected yet</strong>Share a client sheet with the app (step 1) and paste its link above to connect one of its tabs.</div>{% endif %}
 </section>
 {% endblock %}

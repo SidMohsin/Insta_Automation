@@ -2,7 +2,9 @@
 {% block title %}Reports · Instagram Reporting{% endblock %}
 {% block crumbs %}<span class="here">Reports</span>{% endblock %}
 {% block content %}
-{% set qs = query | replace('view=posts', '') | replace('view=week', '') | replace('view=month', '') %}
+{% set ns = namespace(qs=query | replace('view=posts', '') | replace('view=week', '') | replace('view=month', '') | replace('view=top', '')) %}
+{% for k in rankings %}{% set ns.qs = ns.qs | replace('sort=' ~ k, '') %}{% endfor %}
+{% set qs = ns.qs %}
 <div class="page-head">
   <div class="titles">
     <div class="eyebrow">Reporting</div>
@@ -33,15 +35,35 @@
     <a href="/reports?view=posts&{{ qs }}" class="{{ 'on' if view == 'posts' }}"{% if view == 'posts' %} aria-current="page"{% endif %}>Posts</a>
     <a href="/reports?view=week&{{ qs }}" class="{{ 'on' if view == 'week' }}"{% if view == 'week' %} aria-current="page"{% endif %}>Weekly</a>
     <a href="/reports?view=month&{{ qs }}" class="{{ 'on' if view == 'month' }}"{% if view == 'month' %} aria-current="page"{% endif %}>Monthly</a>
+    <a href="/reports?view=top&sort={{ sort }}&{{ qs }}" class="{{ 'on' if view == 'top' }}"{% if view == 'top' %} aria-current="page"{% endif %}>Top posts</a>
   </nav>
-  <span class="meta">{% if view == 'posts' %}{{ rows|length }} post(s){% else %}{{ summary|length }} row(s) from {{ rows|length }} post(s){% endif %}</span>
+  <span class="meta">{% if view == 'top' %}{{ top|length }} ranked &middot; {{ unranked }} without this value{% elif view == 'posts' %}{{ rows|length }} post(s){% else %}{{ summary|length }} row(s) from {{ rows|length }} post(s){% endif %}</span>
 </div>
 
 <div class="callout warn small">{{ icon('info') }}<div><span class="pill run-partial">provisional</span>&nbsp; {{ note }}
 7-day figures come only from genuine 7-day captures; "lifetime" figures are totals as of the latest capture, never gains.
 Periods use each post's publish date in its client's timezone.</div></div>
 
-{% if view == 'posts' %}
+{% if view == 'top' %}
+<section class="section">
+<div class="filters small" style="align-items:center;gap:6px 14px"><span class="muted">{{ icon('reports') }} Rank by</span>
+{% for k, spec in rankings.items() %}<a href="/reports?view=top&sort={{ k }}&{{ qs }}" {% if sort == k %}style="font-weight:600;text-decoration:underline"{% endif %}>{{ spec[0] }}</a>{% endfor %}</div>
+<p class="note">7-day measures compare every post over its own first seven days, so new and old posts are judged fairly.
+"Total so far" favours older posts. Engagement rate = engagement &divide; reach &times; 100 (same window). Posts without the chosen value are not ranked.</p>
+{% if top %}<div class="table-wrap stack-sm"><table>
+<thead><tr><th>#</th><th>Post</th><th>Type</th><th>First 7 days</th><th>Total so far</th></tr></thead>
+<tbody>
+{% for rank, r, value in top %}<tr class="small">
+<td class="num"><strong>{{ rank }}</strong></td>
+<td data-label="Post"><strong>@{{ r.account }}</strong><span class="sub">{{ r.client }} / {{ r.brand }} &middot; {{ r.published_local.strftime('%Y-%m-%d') if r.published_local else 'unknown' }}</span>
+{% if r.permalink %}<a class="mono" href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.shortcode }}</a>{% else %}<span class="mono">{{ r.shortcode }}</span>{% endif %}</td>
+<td data-label="Type"><span class="tag">{{ r.content_type }}</span></td>
+<td data-label="First 7 days">{% if r.seven_day_status == 'on_time' %}<div class="metrics"><span>views <strong>{{ r.seven_day.views | metric }}</strong></span><span>engagement <strong>{{ r.seven_day.total_interactions | metric }}</strong></span><span>rate <strong>{{ er(r.seven_day) if er(r.seven_day) is not none else 'n/a' }}{% if er(r.seven_day) is not none %}%{% endif %}</strong></span></div>{% else %}<span class="muted">{{ r.seven_day_reason or 'not available' }}</span>{% endif %}</td>
+<td data-label="Total so far">{% if r.lifetime_as_of %}<div class="metrics"><span>views <strong>{{ r.lifetime.views | metric }}</strong></span><span>engagement <strong>{{ r.lifetime.total_interactions | metric }}</strong></span><span>rate <strong>{{ er(r.lifetime) if er(r.lifetime) is not none else 'n/a' }}{% if er(r.lifetime) is not none %}%{% endif %}</strong></span></div><span class="sub">as of {{ r.lifetime_as_of.strftime('%Y-%m-%d %H:%M UTC') }}</span>{% else %}<span class="muted">no capture yet</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty"><strong>Nothing to rank yet</strong>No post has a value for "{{ rankings[sort][0] }}" with these filters. 7-day values appear once posts are 7 days old.</div>{% endif %}
+</section>
+{% elif view == 'posts' %}
 <section class="section">
 {% if rows %}<div class="table-wrap stack-sm"><table>
 <thead><tr><th>Published</th><th>Account</th><th>Type</th><th>7-day values</th><th>Lifetime (as of)</th></tr></thead>

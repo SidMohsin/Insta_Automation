@@ -266,7 +266,7 @@ Migration `0007_apply_ledger` (additive).
 |---|---|---|
 | ADMIN | Everything: **Users**, every client (no membership needed), team access, account enable/disable, sheet mapping, previews, guarded apply, worker cycles, full audit log | Change their own role or deactivate themselves (ask another admin) |
 | STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
-| CREATOR | For clients they are a member of: connect Instagram, test fetch, media ingestion, reports/CSV, sheet scan and dry-run previews, health and audit for those clients | Users, client/brand/team settings, sheet mapping, apply, anything of another client (returns "Not found") |
+| CREATOR (worker) | For clients they are a member of: connect Instagram, test fetch, ingestion, **connect and map their client's sheets, add missing columns, automatic sync settings, dry runs, approve writes**, reports/Top posts/CSV, health and audit for those clients | Users, client/brand/team settings, anything of another client (returns "Not found") |
 
 There is no public sign-up, no password and no shared login. Production sign-in is Google, limited to
 one Workspace domain (consumer Gmail accounts are refused).
@@ -300,7 +300,8 @@ one Workspace domain (consumer Gmail accounts are refused).
    worker); they are never estimated.
 4. **Connect Instagram** (only if they manage a client's Facebook Page): Facebook login, select the
    Page, then tick the account and choose client/brand on the connection page.
-5. **Reports**: filter, switch Posts / Weekly / Monthly, download CSV. "Lifetime" figures are totals as of
+5. **Reports**: filter, switch Posts / Weekly / Monthly / **Top posts** (ranked by first-7-days views, engagement or
+   engagement rate, or totals so far), download CSV. "Lifetime" figures are totals as of
    the latest capture; 7-day figures exist only for genuine 7-day captures.
 6. **Sheets**: open a connected sheet to scan links and build a dry-run preview (no writes).
 7. **Your account** (click your name, bottom left) shows role, clients and assigned accounts;
@@ -444,6 +445,88 @@ and *changes between two captures*, which are **not** last-hour activity.
   the write. Independent of `SHEETS_WRITE_ENABLED` (which stays off).
 - Run once by hand: `python -m insta_web hourly-test-sync`.
 - **Disable**: delete the `HOURLY_TEST_SHEET_ID=` line from `.env` (takes effect at the next run).
+- Superseded by the general automatic sync (section 17), which does the same for any mapped sheet. The
+  hourly test keeps working until its columns are mapped for the general sync or the variable is removed.
+
+## 17. Automatic sheet sync (any connected sheet)
+
+Employees connect a sheet once, map its columns, paste post links, and the worker keeps the mapped
+cells of exactly those rows up to date. Posts are never appended; only rows whose link matches a
+connected post of the sheet's client are touched.
+
+### Three kinds of numbers
+| Kind | What it is | Where it comes from | Sheet policy |
+|---|---|---|---|
+| **Lifetime** (`Lifetime views (latest)`, reach, interactions, likes, comments, shares, saves) | Cumulative total reported by Meta at the latest capture. Media insights are lifetime-only (Meta fixes the period; no time range). Data can lag up to 48 h; reach is an estimate of unique accounts | Latest successful snapshot (`metric_snapshots`, append-only) | Refreshed every sync (`refresh`) or only into blank cells (`fill_blank`) |
+| **Previous / change** (`Previous capture …`, `… change since previous capture`, `Previous capture at (UTC)`) | The previous successful capture of the same post and metric, and current minus previous | Two snapshots; history is never overwritten | Same as lifetime; `n/a` when no comparable earlier capture exists |
+| **7-day** (`Views (7 days ageing)` etc.) | Performance during the post's **first seven days**: the lifetime counter captured once between 168 h and 192 h after publishing (late up to 216 h, excluded by default). Meta has no historical lookup, so a post first seen after 192 h can never get one | `milestones` rows linking to the source snapshot | Written only into **blank** cells, only when the sheet's *auto 7-day* setting is on; never overwritten |
+
+A change is **not** "activity in the last hour/day": it is whatever Meta's counter moved between two
+captures (often 0 then a jump because of reporting lag), it can be negative (Meta revised a count),
+and reach changes are not additive. A missing/unsupported metric is stored as such and never
+replaces a valid value or becomes 0.
+
+### Setup (any member of the client: workers set up the sheets they keep)
+1. **Sheets**: in Google Sheets click *Share* and add the service-account email shown on the page (Copy
+   button) as **Editor**, then paste the sheet link and **Check access** → pick the tab → **This spreadsheet is a test copy** for test sheets.
+2. **Column mapping**: the header row is detected (first 15 rows); suggestions can be changed. Map the
+   post-link column (required), any 7-day columns, and any lifetime / previous / change / captured-at
+   columns. Formula, manual-metric and unrelated columns cannot be mapped. Column letters and order
+   don't matter; a later header change marks the sheet *drifted* and stops syncing until re-confirmed.
+   No lifetime/change columns yet? **Add missing columns** (Automatic sync panel) writes the standard headers
+   into empty columns after the last used column and maps them; no existing cell changes (needs the same
+   write permission as a sync).
+3. **Automatic sync** panel: tick *Synchronize automatically*, choose the interval (every hour, 6 h
+   (default), 12 h, 24 h), the lifetime policy, and whether 7-day values are written automatically.
+4. **Sync now** runs a **dry run** (the default mode): the run page lists every row and cell with the
+   value it *would* write and why other rows/cells are skipped. Nothing is written.
+5. **Approve writes for this sheet** (after a successful dry run at most 7 days old, same header layout).
+   In this release only sheets connected as a test copy can be approved. Writes still need the
+   server-wide `SHEETS_WRITE_ENABLED=1`; with it off every run stays a dry run (the page says why).
+   Re-confirming the mapping withdraws the approval; **Back to dry run** withdraws it manually.
+
+### What each sync does
+Lock the sheet (one sync per sheet at a time; 30-min lock, taken over if stale) → re-check mapping and
+header → read the link column (up to 2,000 rows) → match each link to this client's posts → for links
+not found: list the newest 50 posts of each of this client's active accounts (at most once per account
+per 15 min) and match again → refresh insights of matched posts whose latest capture is older than
+55 min (only if lifetime/change columns are mapped) → decide every mapped cell → dry run, or re-read the
+target cells (skip formulas, changed links, cells filled meanwhile) → write in batches → read back and
+verify → record `sheet_sync_runs` / `sheet_sync_items` → schedule the next sync (interval after this run)
+→ release the lock. One bad row never blocks the others; a failed write is retried next sync.
+
+Row statuses you will see: *invalid URL*, *not an Instagram link*, *unsupported Instagram link*,
+*same post as an earlier row*, *post belongs to an account of another client*, *ambiguous*, *not
+discovered yet* (retried after the cooldown), *not found in the newest 50 posts* (older, collab or
+third-party post), *account access unavailable (reconnect Instagram)*.
+
+### Worker and schedules
+The hourly worker (`worker --once`, Task Scheduler `InstaReportingWorker` today) does, in order:
+collection (daily full ingestion; 7-day captures between 168 and 216 h), the TEST-ONLY hourly sheet
+(section 16) if configured, then every enabled sheet whose next sync is due. The sheet interval is
+when the sheet is written; it is not how often Meta is asked (collection has its own schedule) and not
+the 7-day window. Run one sheet by hand: `python -m insta_web sheet-sync --source <id>` (same service as
+the worker and *Sync now*). For an always-on deployment run the same worker hourly on the server
+(systemd timer or the `worker` loop) next to the web app; nothing else is required.
+
+### Diagnosing
+- Sheet page: last/next sync, mode, why writes are blocked, last run counts. Run page: every row/cell
+  with before / value / read-back / outcome / reason, filterable by outcome.
+- Health: failed/blocked/partial syncs and syncs overdue by more than 2 h (worker not running).
+- Audit: `sheet.sync`, `sheet.sync_settings`, `sheet.write_approved`, `sheet.write_revoked`.
+- Media page: per post, change since the previous capture with both capture times.
+
+### Safe end-to-end test (isolated test sheet only)
+1. Keep `SHEETS_WRITE_ENABLED` off. Open the test sheet (*Automation Test - Hourly Metrics*) in Sheets.
+2. To try lifetime columns without touching the hourly test, add new headers in empty columns (e.g.
+   `Total Views`, `Change in views`, `Captured at`) and re-inspect + map them; or map the existing AD:AJ
+   headers, which hands those columns from the hourly test to the general sync (the hourly test then
+   refuses to write that sheet; unset `HOURLY_TEST_SHEET_ID` to retire it).
+3. Enable automatic sync (every hour) → **Sync now** → review the dry-run page.
+4. Paste a link of a `@mohsin_ig_` post into a new TEST row → **Sync now** → the row matches (discovery
+   runs automatically if the post was never indexed).
+5. Only with explicit approval: approve writes, set `SHEETS_WRITE_ENABLED=1`, restart, **Sync now**,
+   compare the run page with the sheet, then remove the switch again.
 
 ## Tests
 ```powershell

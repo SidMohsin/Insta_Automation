@@ -1,0 +1,12 @@
+# Exits non-zero when the worker is stale, a sheet sync failed/overdue, or an account needs
+# reconnecting. OnFailure= runs the alert unit (configure its command for your mail/chat).
+[Unit]
+Description=Instagram Reporting health check
+OnFailure=insta-alert@%n.service
+
+[Service]
+Type=oneshot
+User=insta
+WorkingDirectory=/srv/insta/app
+EnvironmentFile=/srv/insta/app/.env
+ExecStart=/srv/insta/app/.venv/bin/python -m insta_web healthcheck

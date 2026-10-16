@@ -217,6 +217,9 @@ def collect_media_metrics(db: Session, run: m.SyncRun, media: m.Media, item: dic
 TRIGGER_SCHEDULED_DAILY = "scheduled_daily"
 TRIGGER_SCHEDULED_MILESTONE = "scheduled_milestone"
 TRIGGER_HOURLY_TEST = "hourly_test"  # test-only refresh of posts linked in the hourly test sheet
+TRIGGER_DISCOVERY = "discovery"      # bounded newest-media listing for newly pasted sheet links
+TRIGGER_SHEET_SYNC = "sheet_sync"    # lifetime refresh of posts linked in synced sheets
+DISCOVERY_WINDOW = 50                # newest media listed per account during discovery
 RUN_STALE_AFTER = timedelta(hours=6)  # a "running" run older than this was interrupted
 
 
@@ -433,6 +436,42 @@ def _collect_and_finish(db, account, run, graph, pairs, clock, problems, progres
     else:
         status = m.RUN_SUCCESS
     _finish(db, run, status, " ".join(problems) or None)
+
+
+def run_discovery(db: Session, cipher: TokenCipher, account: m.InstagramAccount, graph_factory, *,
+                  window: int = DISCOVERY_WINDOW, now=None) -> m.SyncRun:
+    """List only the newest `window` media of one account (one page for the default window),
+    index new posts and capture lifetime insights for the NEW ones only. Never marks older
+    media unavailable (the listing is deliberately partial). Same run guard as ingestion
+    (AccountBusy if another run is active)."""
+    clock = (lambda: now) if now is not None else utcnow
+    run = _start_run(db, account, None, TRIGGER_DISCOVERY, window, clock())
+
+    def body():
+        graph = _graph_or_finish(db, cipher, account, run, graph_factory)
+        if graph is None:
+            return
+        listing = list_media(graph, account.ig_user_id, window)
+        run.limit_reached = listing.limit_reached
+        problems = []
+        if listing.error is not None:
+            e = listing.error
+            msg = redact(str(e))
+            db.add(m.RunError(run_id=run.id, stage="list_media", kind=e.kind,
+                              code=e.code if isinstance(e.code, int) else None, message=msg))
+            if e.kind == "invalid_token":
+                _fail_reauth(account, msg)
+            problems.append(f"Discovery listing stopped early ({e.kind}).")
+            if not listing.items:
+                return _finish(db, run, m.RUN_FAILED, " ".join(problems))
+        before = {r for (r,) in db.execute(select(m.Media.ig_media_id).where(m.Media.account_id == account.id))}
+        rows, created, updated = upsert_media(db, account, listing.items, clock())
+        run.media_discovered, run.media_created, run.media_updated = len(listing.items), created, updated
+        account.last_discovery_at = clock()
+        db.commit()
+        new_pairs = [(rows[str(i["id"])], i) for i in listing.items if str(i["id"]) not in before]
+        _collect_and_finish(db, account, run, graph, new_pairs, clock, problems)
+    return _guarded(db, run.id, body)
 
 
 # ---------------------------------------------------------------- read helpers (callers enforce access)

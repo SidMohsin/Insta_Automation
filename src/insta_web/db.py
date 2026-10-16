@@ -29,6 +29,9 @@ def make_engine(url: str):
         def _fk_on(dbapi_conn, _):  # enforce FKs on SQLite like Postgres does
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA busy_timeout=30000")   # web + worker: wait for a lock, don't fail
+            if ":memory:" not in url and url not in ("sqlite://", "sqlite:///"):
+                cur.execute("PRAGMA journal_mode=WAL")  # persistent; readers don't block writers
             cur.close()
     return engine
 

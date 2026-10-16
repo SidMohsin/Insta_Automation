@@ -1,0 +1,8 @@
+# Alert hook. Replace ALERT_TO and make sure the server can send mail (or swap the command for
+# a chat webhook). Receives the failing unit name as %i.
+[Unit]
+Description=Instagram Reporting alert for %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'journalctl -u %i -n 30 --no-pager | mail -s "Instagram Reporting: %i failed" ALERT_TO'

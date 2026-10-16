@@ -1,0 +1,19 @@
+# Website. Listens on 127.0.0.1:8000 only; Caddy terminates HTTPS in front of it.
+[Unit]
+Description=Instagram Reporting web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=insta
+WorkingDirectory=/srv/insta/app
+EnvironmentFile=/srv/insta/app/.env
+ExecStart=/srv/insta/app/.venv/bin/python -m insta_web serve --port 8000
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -80,10 +80,12 @@ class FakeWriter:
         self.formulas[r][k] = formula or value
 
 
-def make_test_copy(w, **extra):
+def make_test_copy(w, approved=True, **extra):
     with w["sf"]() as db:
         src = db.get(m.SheetSource, w["ids"]["source"])
         src.is_test_copy, src.protected = True, False
+        if approved:  # writes need the sheet's own approval (same rule as automatic sync)
+            src.sync_mode, src.write_approved_fingerprint = "write", src.header_fingerprint
         for k, v in extra.items():
             setattr(src, k, v)
         db.commit()
@@ -316,3 +318,13 @@ def test_web_apply_disabled_by_default_and_guarded(ready):
     assert other.get(r.headers["location"]).status_code == 404
     assert other.post(f"/plans/{pid}/apply", data={"csrf_token": csrf_o, "expected_proposals": len(props),
                                                    "reviewed": "1"}).status_code == 404
+
+
+def test_unapproved_test_copy_is_never_written(world):
+    """Being a test copy is not enough: without the sheet's write approval nothing is applied."""
+    p, _ = plan(world)
+    make_test_copy(world, approved=False)
+    w = FakeWriter()
+    with pytest.raises(ap.ApplyBlocked, match="not approved for writes"):
+        run_apply(world, p.id, w)
+    assert w.reads == [] and w.writes == []

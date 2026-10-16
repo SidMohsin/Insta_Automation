@@ -20,6 +20,67 @@
 {% if source.last_error %}<div class="callout error">{{ icon('alert') }}<div>{{ source.last_error }}</div></div>{% endif %}
 {% if source.status == 'drifted' %}<div class="callout error">{{ icon('alert') }}<div>The header row changed since the mapping was confirmed. Review the columns below and confirm again; scanning is blocked until then.</div></div>{% endif %}
 
+{% set mapped_live = mapping.values() | selectattr('field', 'in', live_fields) | list %}
+{% set mapped_7d = mapping.values() | selectattr('field', 'in', seven_day_fields) | list %}
+<section class="section">
+<div class="section-head"><h2 class="section-title">Automatic sync</h2>
+  <span class="meta">{% if source.sync_enabled %}<span class="pill active">on</span> {{ intervals.get(source.sync_interval_minutes, source.sync_interval_minutes ~ ' min') }}{% else %}<span class="pill disabled">off</span>{% endif %}
+  &nbsp;<span class="pill {{ 'active' if not write_blockers else 'warn' }}">{{ 'writes on' if not write_blockers else 'dry run' }}</span></span>
+  <div class="tools"><form method="post" action="/sources/{{ source.id }}/sync-now" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <button class="btn" {% if source.status != 'mapped' %}disabled{% endif %}>{{ icon('refresh') }}Sync now</button></form></div></div>
+<div class="stats">
+  <div class="stat"><div class="label">Last sync</div><div class="value" style="font-size:16px;padding-top:6px">{% if source.last_sync_at %}<span class="pill {{ 'run-success' if source.last_sync_status == 'completed' else ('disabled' if source.last_sync_status == 'running' else 'run-partial') }}">{{ source.last_sync_status }}</span>{% else %}<span class="muted">never</span>{% endif %}</div>
+    <div class="hint">{{ source.last_sync_at.strftime('%Y-%m-%d %H:%M UTC') if source.last_sync_at else 'not synchronized yet' }}</div></div>
+  <div class="stat"><div class="label">Next scheduled sync</div><div class="value" style="font-size:16px;padding-top:6px">{% if source.sync_enabled and source.next_sync_at %}{{ source.next_sync_at.strftime('%H:%M UTC') }}{% elif source.sync_enabled %}next worker run{% else %}<span class="muted">off</span>{% endif %}</div>
+    <div class="hint">{% if source.sync_enabled and source.next_sync_at %}{{ source.next_sync_at.strftime('%Y-%m-%d') }} &middot; runs within the hour after this{% else %}enable automatic sync below{% endif %}</div></div>
+  <div class="stat"><div class="label">Last run</div><div class="value" style="font-size:16px;padding-top:6px">{% if last_sync %}<a href="/sheet-syncs/{{ last_sync.id }}">#{{ last_sync.id }} {{ 'dry run' if last_sync.mode == 'dry_run' else 'write' }}</a>{% else %}<span class="muted">none</span>{% endif %}</div>
+    <div class="hint">{% if last_sync %}{{ last_sync.counts.get('rows_matched', 0) }} matched &middot; {{ last_sync.counts.get('rows_unmatched', 0) }} unmatched &middot; {{ last_sync.counts.get('verified', 0) }} written &middot; {{ last_sync.counts.get('would_write', 0) }} would write{% endif %}</div></div>
+</div>
+{% if source.last_sync_error %}<div class="callout warn small">{{ icon('alert') }}<div>{{ source.last_sync_error }}</div></div>{% endif %}
+{% if write_blockers %}<div class="callout info small">{{ icon('lock') }}<div><strong>Runs are dry runs: nothing is written to the sheet.</strong>
+<ul>{% for b in write_blockers %}<li>{{ b }}</li>{% endfor %}</ul></div></div>{% endif %}
+<p class="note">Mapped lifetime/change columns: {{ mapped_live | map(attribute='column_letter') | join(', ') or 'none' }} &middot;
+7-day columns: {{ mapped_7d | map(attribute='column_letter') | join(', ') or 'none' }}. Only rows whose link matches one of this client's
+connected Instagram posts are updated; posts are never added to the sheet. Lifetime values are cumulative totals at the latest capture;
+"change" columns are the difference between two captures, not activity per hour.</p>
+{% if can_manage and addable %}
+<div class="panel" style="margin-bottom:16px"><div class="panel-body">
+<form method="post" action="/sources/{{ source.id }}/add-columns">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<div class="section-head" style="margin-bottom:8px"><h3 class="section-title" style="font-size:13.5px">Add missing columns</h3>
+<span class="meta">Adds headers in empty columns after your last used column and maps them. No existing cell is changed.</span></div>
+<div class="form-row" style="gap:6px 18px">{% for f in addable %}<label class="check"><input type="checkbox" name="add_{{ f }}" value="1" checked><span>{{ fields[f].label }}</span></label>{% endfor %}</div>
+<div class="form-row" style="margin-top:12px;align-items:center"><button class="btn secondary" {% if add_blockers or source.status != 'mapped' %}disabled{% endif %}>Add columns</button>
+{% if add_blockers %}<span class="small muted">{{ add_blockers | join(' ') }}</span>{% endif %}</div>
+</form>
+</div></div>
+{% endif %}
+{% if can_manage %}
+<div class="panel"><div class="panel-body">
+<form method="post" action="/sources/{{ source.id }}/sync-settings">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<div class="form-grid">
+  <label class="check" style="align-self:center"><input type="checkbox" name="sync_enabled" value="1" {% if source.sync_enabled %}checked{% endif %}><span>Synchronize automatically</span></label>
+  <div class="field"><label>Interval</label><select name="sync_interval_minutes">{% for k, v in intervals.items() %}<option value="{{ k }}" {% if k == source.sync_interval_minutes %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Lifetime/change columns</label><select name="lifetime_policy">{% for k, v in lifetime_policies.items() %}<option value="{{ k }}" {% if k == source.lifetime_policy %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+  <label class="check" style="align-self:center"><input type="checkbox" name="auto_write_7d" value="1" {% if source.auto_write_7d %}checked{% endif %}><span>Write 7-day values automatically (blank cells only)</span></label>
+</div>
+<div style="margin-top:14px"><button class="btn secondary">Save sync settings</button></div>
+</form>
+<hr class="divider">
+{% if source.sync_mode == 'write' %}
+<form method="post" action="/sources/{{ source.id }}/revoke-writes" class="form-row" style="align-items:center"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<span class="small">Writes approved {{ source.write_approved_at.strftime('%Y-%m-%d %H:%M UTC') if source.write_approved_at else '' }}.</span>
+<button class="btn secondary sm">Back to dry run</button></form>
+{% else %}
+<form method="post" action="/sources/{{ source.id }}/approve-writes" class="form-row" style="align-items:center"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button class="btn accent" {% if approval_blockers %}disabled{% endif %}>Approve writes for this sheet</button>
+<span class="small muted">{% if approval_blockers %}{{ approval_blockers | join(' ') }}{% else %}Uses the last dry run from {{ source.last_dry_run_at.strftime('%Y-%m-%d %H:%M UTC') }}. The server-wide switch still applies.{% endif %}</span></form>
+{% endif %}
+</div></div>
+{% endif %}
+</section>
+
 <section class="section">
 <div class="section-head"><h2 class="section-title"><span class="muted">1</span>&nbsp; Column mapping</h2></div>
 <p class="note">Proposals are only suggestions. Nothing is used until you confirm. Formula columns can never receive values.

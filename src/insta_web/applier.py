@@ -54,6 +54,9 @@ def blockers(settings, source: m.SheetSource, plan: m.WritePlan, now=None) -> li
         out.append("Sheet writes are disabled on this server (SHEETS_WRITE_ENABLED is off).")
     if not source.is_test_copy or source.protected:
         out.append("This sheet is protected. Only sheets connected as a test copy can be written.")
+    elif source.sync_mode != "write" or source.write_approved_fingerprint != source.header_fingerprint:
+        # Same rule for every write path (manual apply, automatic sync, add columns).
+        out.append("This sheet is not approved for writes: run a dry run on its page and approve writes first.")
     if source.status != "mapped":
         out.append("The sheet's mapping needs review (status: %s)." % source.status)
     if plan.header_fingerprint != source.header_fingerprint:

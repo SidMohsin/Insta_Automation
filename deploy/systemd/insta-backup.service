@@ -1,0 +1,10 @@
+# Consistent online SQLite backup (backup API + integrity check), 30 days kept.
+[Unit]
+Description=Instagram Reporting database backup
+
+[Service]
+Type=oneshot
+User=insta
+WorkingDirectory=/srv/insta/app
+EnvironmentFile=/srv/insta/app/.env
+ExecStart=/srv/insta/app/.venv/bin/python -m insta_web backup --dest /srv/insta/backups --keep-days 30

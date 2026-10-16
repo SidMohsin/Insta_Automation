@@ -252,12 +252,25 @@ def test_formula_in_hourly_cell_and_changed_link_are_never_overwritten(world):
     assert world["sheets"][TEST_SID].grid[1][29] == "=1+1" and not world["sheets"][TEST_SID].writes
 
 
-def test_hourly_headers_are_protected_from_mapping():
+def test_hourly_headers_are_general_field_aliases_and_never_shared(world):
+    """The seven test headers are exact aliases of the general lifetime/change fields. Once a
+    sheet maps them (general sync owns those columns), the hourly test refuses to write."""
     ins = si.inspect_values([header_row()], [header_row()])
     cols = {c["letter"]: c for c in ins["columns"]}
-    for letter in ("AD", "AE", "AF", "AG", "AH", "AI", "AJ"):
-        assert cols[letter]["protected_reason"].startswith("hourly test column")
-        assert cols[letter]["proposed_field"] == "ignore"
+    expected = {"AD": "lifetime_views", "AE": "lifetime_reach", "AF": "lifetime_interactions",
+                "AG": "lifetime_captured_at", "AH": "views_change", "AI": "interactions_change",
+                "AJ": "previous_captured_at"}
+    for letter, f in expected.items():
+        assert cols[letter]["proposed_field"] == f and cols[letter]["confidence"] == 1.0
+        assert cols[letter]["protected_reason"] is None
+    with world["sf"]() as db:
+        src = db.scalar(select(m.SheetSource).where(m.SheetSource.spreadsheet_id == TEST_SID))
+        db.add(m.ColumnMapping(source_id=src.id, column_index=29, column_letter="AD", header="Lifetime Views (latest)",
+                               field="lifetime_views", write_policy="managed"))
+        db.commit()
+    res = run(world)
+    assert res.status == "blocked" and "also a mapped column" in res.detail
+    assert world["sheets"][TEST_SID].writes == []
 
 
 # ------------------------------------------------------------------ worker integration

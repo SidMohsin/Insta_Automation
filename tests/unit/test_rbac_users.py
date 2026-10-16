@@ -197,4 +197,5 @@ def test_assigned_creator_day_one_workflow(world):
         assert r.status_code == 404 and "ask an admin or your studio manager" in r.text
         assert 'href="/account"' in r.text and "Sign in</a>" not in r.text  # signed-in layout, not the login one
     sheets = cr.get("/sources").text
-    assert "Check access" not in sheets and "An admin or studio manager connects client sheets" in sheets
+    # workers set up their own client's sheets (connect form shown for their clients only)
+    assert "Check access" in sheets and "Client One" in sheets and "Client Two" not in sheets

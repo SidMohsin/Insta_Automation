@@ -1,0 +1,6 @@
+# HTTPS (automatic certificates) in front of the app on 127.0.0.1:8000.
+# Replace reporting.example.com with the real domain (DNS A record -> this server).
+reporting.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8000
+}

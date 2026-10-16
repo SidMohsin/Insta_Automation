@@ -1,0 +1,13 @@
+# One worker cycle: collection (ingestion, 7-day captures) then every due sheet sync.
+# The worker's database lease makes overlapping runs harmless (a second run is skipped).
+[Unit]
+Description=Instagram Reporting worker cycle
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=insta
+WorkingDirectory=/srv/insta/app
+EnvironmentFile=/srv/insta/app/.env
+ExecStart=/srv/insta/app/.venv/bin/python -m insta_web worker --once
+TimeoutStartSec=50min

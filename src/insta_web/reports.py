@@ -252,3 +252,38 @@ def summary_csv(rows: list[dict]) -> str:
     for r in rows:
         w.writerow([_safe(r[c]) for c in cols])
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- top posts ("which content works")
+def engagement_rate(values: dict) -> float | None:
+    """Engagement ÷ reach × 100 (both from the same window). None if either is missing or reach is 0."""
+    eng, reach = values.get("total_interactions"), values.get("reach")
+    if eng is None or not reach:
+        return None
+    return round(eng / reach * 100, 2)
+
+
+def _on_time(r: PostRow, k: str):
+    return r.seven_day.get(k) if r.seven_day_status == "on_time" else None
+
+
+RANKINGS = {
+    "views_7d": ("Views – first 7 days", lambda r: _on_time(r, "views")),
+    "engagement_7d": ("Engagement – first 7 days", lambda r: _on_time(r, "total_interactions")),
+    "er_7d": ("Engagement rate – first 7 days", lambda r: engagement_rate(r.seven_day)
+              if r.seven_day_status == "on_time" else None),
+    "views_lifetime": ("Views – total so far", lambda r: r.lifetime.get("views")),
+    "er_lifetime": ("Engagement rate – total so far", lambda r: engagement_rate(r.lifetime)),
+}
+DEFAULT_RANKING = "views_7d"
+
+
+def top_posts(rows: list[PostRow], key: str, limit: int = 50) -> tuple[list[tuple[int, PostRow, float]], int]:
+    """Posts ranked by one measure (highest first). Posts without that value are not ranked
+    (never treated as 0) and are only counted. 7-day measures compare every post over the same
+    first-seven-days window; lifetime measures favour older posts."""
+    key = key if key in RANKINGS else DEFAULT_RANKING
+    fn = RANKINGS[key][1]
+    scored = [(fn(r), r) for r in rows]
+    ranked = sorted([(v, r) for v, r in scored if v is not None], key=lambda x: (-x[0], x[1].shortcode))
+    return [(i + 1, r, v) for i, (v, r) in enumerate(ranked[:limit])], len(scored) - len(ranked)

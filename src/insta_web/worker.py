@@ -248,6 +248,9 @@ def run_cycle(session_factory, settings, graph_factory, *, holder: str | None = 
             if not lost and settings.hourly_test_sheet_id:
                 run_hourly_test(db, cipher, settings, graph_factory, sheets_factories, clock())
                 db.refresh(cycle)  # a rolled-back hourly error must not leave the cycle expired
+            if not lost:
+                run_sheet_syncs(db, cipher, settings, graph_factory, sheets_factories, holder, clock)
+                db.refresh(cycle)
             return cycle
         finally:
             release_lock(db, holder)
@@ -274,6 +277,32 @@ def run_hourly_test(db, cipher, settings, graph_factory, sheets_factories, now):
         audit.record(db, "sheet.hourly_test_sync", actor_label="worker", outcome="failed",
                      details={"spreadsheet_id": settings.hourly_test_sheet_id, "error": type(e).__name__})
         return None
+
+
+def run_sheet_syncs(db, cipher, settings, graph_factory, sheets_factories, holder, clock):
+    """General automatic sheet sync for every enabled sheet that is due (sheet_sync.run_due).
+    Runs after collection, under the worker lease; one sheet's failure never stops the others,
+    and a sync problem never changes the cycle's own outcome."""
+    from . import sheet_sync
+    reader_f, writer_f = sheets_factories or default_sheets_factories(settings)
+
+    def renew():
+        if not heartbeat(db, holder, clock()):
+            raise ing.RunCancelled("worker lost its lease")
+    try:
+        results = sheet_sync.run_due(db, cipher=cipher, settings=settings, graph_factory=graph_factory,
+                                     reader_factory=reader_f, writer_factory=writer_f, now=clock(),
+                                     holder=holder, before_each=renew)
+        if results:
+            log.info("Sheet syncs: %s", results)
+        return results
+    except ing.RunCancelled:
+        db.rollback()
+        log.warning("Sheet syncs stopped: worker lost its lease.")
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        log.exception("Sheet syncs failed (%s)", type(e).__name__)
+    return None
 
 
 def latest_cycles(db, limit: int = 10):

@@ -41,18 +41,75 @@ FIELDS = {
     "publish_date": {"label": "Publish / upload date", "kind": "source",
                      "synonyms": ["uploaded date", "date of uploading", "upload date", "publish date",
                                   "posted on", "post date", "live date"]},
-    "views_7d": {"label": "Views (7-day)", "kind": "metric", "metric": "views",
+    "views_7d": {"label": "Views – first 7 days", "kind": "metric", "metric": "views",
                  "synonyms": ["views achieved", "views (7 days ageing)", "views 7 days", "views"]},
-    "reach_7d": {"label": "Reach / viewers (7-day)", "kind": "metric", "metric": "reach",
+    "reach_7d": {"label": "Reach / viewers – first 7 days", "kind": "metric", "metric": "reach",
                  "synonyms": ["viewers (7 days ageing)", "viewers", "reach", "accounts reached"]},
-    "engagement_7d": {"label": "Engagement (7-day)", "kind": "metric", "metric": "total_interactions",
+    "engagement_7d": {"label": "Engagement – first 7 days", "kind": "metric", "metric": "total_interactions",
                       "synonyms": ["engagement (7 days ageing)", "engagement", "total interactions", "interactions"]},
-    "likes_7d": {"label": "Likes (7-day)", "kind": "metric", "metric": "likes", "synonyms": ["likes"]},
-    "comments_7d": {"label": "Comments (7-day)", "kind": "metric", "metric": "comments", "synonyms": ["comments"]},
-    "shares_7d": {"label": "Shares (7-day)", "kind": "metric", "metric": "shares", "synonyms": ["shares"]},
-    "saves_7d": {"label": "Saves (7-day)", "kind": "metric", "metric": "saved", "synonyms": ["saves", "saved"]},
+    "likes_7d": {"label": "Likes – first 7 days", "kind": "metric", "metric": "likes", "synonyms": ["likes"]},
+    "comments_7d": {"label": "Comments – first 7 days", "kind": "metric", "metric": "comments", "synonyms": ["comments"]},
+    "shares_7d": {"label": "Shares – first 7 days", "kind": "metric", "metric": "shares", "synonyms": ["shares"]},
+    "saves_7d": {"label": "Saves – first 7 days", "kind": "metric", "metric": "saved", "synonyms": ["saves", "saved"]},
+    # ---- Lifetime (cumulative total at the latest capture), refreshed by the automatic sync.
+    "lifetime_views": {"label": "Views – total so far (latest fetch)", "kind": "lifetime", "metric": "views",
+                       "synonyms": ["lifetime views (latest)", "lifetime views", "total views", "views (lifetime)",
+                                    "current views", "latest views"]},
+    "lifetime_reach": {"label": "Reach – total so far (latest fetch, estimate)", "kind": "lifetime", "metric": "reach",
+                       "synonyms": ["lifetime reach (latest, estimated)", "lifetime reach", "total reach",
+                                    "reach (lifetime)", "current reach", "latest reach"]},
+    "lifetime_interactions": {"label": "Interactions – total so far (latest fetch)", "kind": "lifetime",
+                              "metric": "total_interactions",
+                              "synonyms": ["lifetime interactions (latest)", "lifetime interactions",
+                                           "total interactions (lifetime)", "lifetime engagement",
+                                           "current interactions", "latest interactions"]},
+    "lifetime_likes": {"label": "Likes – total so far", "kind": "lifetime", "metric": "likes",
+                       "synonyms": ["lifetime likes", "total likes", "current likes"]},
+    "lifetime_comments": {"label": "Comments – total so far", "kind": "lifetime", "metric": "comments",
+                          "synonyms": ["lifetime comments", "total comments", "current comments"]},
+    "lifetime_shares": {"label": "Shares – total so far", "kind": "lifetime", "metric": "shares",
+                        "synonyms": ["lifetime shares", "total shares", "current shares"]},
+    "lifetime_saves": {"label": "Saves – total so far", "kind": "lifetime", "metric": "saved",
+                       "synonyms": ["lifetime saves", "total saves", "current saves"]},
+    "lifetime_captured_at": {"label": "Latest fetch time (UTC)", "kind": "captured_at",
+                             "synonyms": ["lifetime captured at (utc)", "lifetime captured at", "captured at",
+                                          "last fetch (utc)", "last fetched", "metrics updated at"]},
+    # ---- Previous capture and the observed change between two captures (NOT last-hour activity).
+    "previous_views": {"label": "Views – at previous fetch", "kind": "previous", "metric": "views",
+                       "synonyms": ["previous views", "previous capture views", "views (previous fetch)"]},
+    "previous_reach": {"label": "Reach – at previous fetch", "kind": "previous", "metric": "reach",
+                       "synonyms": ["previous reach", "previous capture reach", "reach (previous fetch)"]},
+    "previous_interactions": {"label": "Interactions – at previous fetch", "kind": "previous",
+                              "metric": "total_interactions",
+                              "synonyms": ["previous interactions", "previous capture interactions",
+                                           "interactions (previous fetch)"]},
+    "views_change": {"label": "Views – change since previous fetch", "kind": "change", "metric": "views",
+                     "synonyms": ["views change since previous capture", "views change", "change in views"]},
+    "reach_change": {"label": "Reach – change since previous fetch (estimate)", "kind": "change",
+                     "metric": "reach",
+                     "synonyms": ["reach change since previous capture", "reach change", "change in reach"]},
+    "interactions_change": {"label": "Interactions – change since previous fetch", "kind": "change",
+                            "metric": "total_interactions",
+                            "synonyms": ["interactions change since previous capture", "interactions change",
+                                         "change in interactions"]},
+    "previous_captured_at": {"label": "Previous fetch time (UTC)", "kind": "previous_captured_at",
+                             "synonyms": ["previous capture at (utc)", "previous capture at", "previous fetch (utc)",
+                                          "previous fetched"]},
 }
 IGNORE = "ignore"
+# Header text written by "Add missing columns" (each proposes its field with confidence 1.0).
+STANDARD_HEADERS = {
+    "lifetime_views": "Lifetime Views (latest)",
+    "lifetime_reach": "Lifetime Reach (latest, estimated)",
+    "lifetime_interactions": "Lifetime Interactions (latest)",
+    "lifetime_captured_at": "Lifetime Captured At (UTC)",
+    "views_change": "Views Change Since Previous Capture",
+    "interactions_change": "Interactions Change Since Previous Capture",
+    "previous_captured_at": "Previous Capture At (UTC)",
+}
+# Field kinds refreshed by the automatic sync (each sync, per the sheet's lifetime policy).
+LIVE_KINDS = ("lifetime", "previous", "change", "captured_at", "previous_captured_at")
+LIVE_FIELDS = {k for k, v in FIELDS.items() if v["kind"] in LIVE_KINDS}
 
 
 def normalize_header(text) -> str:
@@ -139,7 +196,9 @@ def detect_age(header) -> str | None:
     return None
 
 
-# Test-only columns refreshed by the hourly test sync (hourly_test.py); never mappable.
+# Columns refreshed by the TEST-ONLY hourly sync (hourly_test.py). Their headers are exact
+# aliases of the general lifetime/change fields above; hourly_test refuses to write a sheet
+# whose mapping includes them (so the general sync and the hourly test never share columns).
 # Lifetime = cumulative totals at the latest capture. "Change since previous capture" = difference
 # between two lifetime captures (NOT activity during the last hour; Meta data can lag up to 48 h).
 HOURLY_TEST_HEADERS = {
@@ -155,8 +214,6 @@ HOURLY_TEST_HEADERS = {
 
 def manual_metric_reason(header) -> str | None:
     h = normalize_header(header)
-    if h in HOURLY_TEST_HEADERS:
-        return "hourly test column: written only by the hourly test sync (lifetime values and changes)"
     if _MANUAL_METRIC.search(h):
         return "manual metric (not available from the Instagram API): never filled by the tool"
     return None
@@ -205,6 +262,10 @@ def inspect_values(values: list[list], formulas: list[list]) -> dict:
             info.protected_reason = "formula column: calculated by the sheet, never written"
         field_, conf = propose_field(info.header)
         if info.protected_reason:
+            field_, conf = IGNORE, 0.0
+        elif field_ in LIVE_FIELDS and info.age is not None:
+            info.note = (f"Header states a {info.age} measurement age; a lifetime/change field cannot be "
+                         f"mapped here.")
             field_, conf = IGNORE, 0.0
         elif field_ in FIELDS and FIELDS[field_]["kind"] == "metric" and info.age != METRIC_AGE:
             label = FIELDS[field_]["label"]

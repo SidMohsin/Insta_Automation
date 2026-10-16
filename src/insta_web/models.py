@@ -123,6 +123,8 @@ class InstagramAccount(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=ACTIVE)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Bounded recent-media discovery for newly pasted sheet links (cooldown; migration 0010).
+    last_discovery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     connection: Mapped[MetaConnection] = relationship()
     client: Mapped[Client] = relationship()
@@ -376,6 +378,25 @@ class SheetSource(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # Phase 7 per-sheet planning settings (provisional business definitions); None = defaults.
     plan_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # ---- automatic sheet sync (migration 0010). Defaults: off, every 6 h, dry run.
+    sync_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    sync_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=360, server_default="360")
+    sync_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="dry_run", server_default="dry_run")
+    lifetime_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="refresh", server_default="refresh")
+    auto_write_7d: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    write_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    write_approved_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    write_approved_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_dry_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_dry_run_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sync_settings_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sync_settings_updated_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sync_lock_holder: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sync_lock_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     client: Mapped[Client] = relationship()
 
@@ -501,3 +522,42 @@ class WriteLedgerEntry(Base):
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class SheetSyncRun(Base):
+    """One automatic (scheduled) or manual ("Sync now") synchronization of one sheet tab.
+    mode 'dry_run' never writes; 'write' only when the sheet is approved AND the global
+    SHEETS_WRITE_ENABLED switch is on. Items record every proposed/written/skipped cell."""
+    __tablename__ = "sheet_sync_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sheet_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)          # scheduled | manual
+    initiated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)             # dry_run | write
+    status: Mapped[str] = mapped_column(String(16), nullable=False)           # running|completed|partial|failed|blocked
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    header_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    blocked_reasons: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SheetSyncItem(Base):
+    """One row-level or cell-level outcome of a sheet sync (safe identifiers only)."""
+    __tablename__ = "sheet_sync_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("sheet_sync_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    link_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    shortcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    field: Mapped[str | None] = mapped_column(String(32), nullable=True)      # None = row-level outcome
+    cell: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    value_before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposed_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    read_back: Mapped[str | None] = mapped_column(Text, nullable=True)
+    value_captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")

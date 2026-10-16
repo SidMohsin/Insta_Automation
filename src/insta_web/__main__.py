@@ -115,6 +115,56 @@ def hourly_test_sync(settings) -> int:
     return 0 if res.status in ("completed", "off") else 1
 
 
+def healthcheck(settings) -> int:
+    """Exit 0 when healthy, 1 otherwise (for cron/systemd alerting). Prints counts only."""
+    from .db import make_engine, make_session_factory
+    from .ops import health_summary
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        s = health_summary(db)
+    print(f"status: {s['status']} | migration {s.get('migration')} | last worker cycle "
+          f"{s.get('worker_last_cycle_min_ago')} min ago")
+    for p_ in s["problems"]:
+        print(f"  problem: {p_}")
+    return 0 if s["status"] == "ok" else 1
+
+
+def sheet_sync_once(settings, source_id: int | None) -> int:
+    """Run the general sheet sync once for one connected sheet (same service as the worker and
+    'Sync now'). Writes only if the sheet is approved AND SHEETS_WRITE_ENABLED is on."""
+    import logging
+
+    from . import models as m
+    from . import sheet_sync
+    from .db import make_engine, make_session_factory
+    from .meta_connector import default_graph_factories
+    from .security import TokenCipher, install_log_redaction
+    from .worker import default_sheets_factories
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    install_log_redaction()
+    if not source_id:
+        print("Usage: python -m insta_web sheet-sync --source <id>", file=sys.stderr)
+        return 2
+    reader_f, writer_f = default_sheets_factories(settings)
+    with make_session_factory(make_engine(settings.database_url))() as db:
+        source = db.get(m.SheetSource, source_id)
+        if source is None:
+            print(f"No connected sheet with id {source_id}.", file=sys.stderr)
+            return 2
+        run = sheet_sync.run_source(db, source, cipher=TokenCipher(settings.token_encryption_key),
+                                    settings=settings, graph_factory=default_graph_factories(settings),
+                                    reader_factory=reader_f, writer_factory=writer_f, trigger="manual")
+        if run is None:
+            print("This sheet is being synchronized right now; try again shortly.")
+            return 1
+        print(f"Sheet sync run {run.id}: {run.status} ({run.mode}) {run.counts}")
+        for reason in run.blocked_reasons or []:
+            print(f"  write blocked: {reason}")
+        if run.error_summary:
+            print(f"  note: {run.error_summary}")
+    return 0 if run.status in ("completed", "partial") else 1
+
+
 def unlink_identity(settings, email: str | None) -> int:
     """Admin resolution for a reassigned/conflicting Google account: remove the user's
     Google identity link. Role and memberships are unchanged; the next Google sign-in
@@ -162,12 +212,15 @@ def check_config(env_file=None) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="insta_web")
     p.add_argument("command", choices=["migrate", "serve", "gen-key", "check-config", "worker", "set-role", "unlink-identity",
-                                       "hourly-test-sync"])
+                                       "hourly-test-sync", "sheet-sync", "healthcheck", "backup"])
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--ssl-certfile", help="serve: TLS certificate (local HTTPS for OAuth redirect URIs)")
     p.add_argument("--ssl-keyfile", help="serve: TLS private key for --ssl-certfile")
     p.add_argument("--once", action="store_true", help="worker: run one cycle and exit (for Task Scheduler)")
     p.add_argument("--interval-minutes", type=int, default=60, help="worker: minutes between cycles")
+    p.add_argument("--source", type=int, help="sheet-sync: connected sheet (source) id")
+    p.add_argument("--dest", default="data/backups", help="backup: destination folder")
+    p.add_argument("--keep-days", type=int, default=30, help="backup: days of backups to keep")
     p.add_argument("--email", help="set-role: user email")
     p.add_argument("--role", choices=["ADMIN", "STUDIO_MANAGER", "CREATOR"], help="set-role: new role")
     args = p.parse_args(argv)
@@ -197,6 +250,15 @@ def main(argv=None) -> int:
         return unlink_identity(settings, args.email)
     if args.command == "hourly-test-sync":
         return hourly_test_sync(settings)
+    if args.command == "sheet-sync":
+        return sheet_sync_once(settings, args.source)
+    if args.command == "healthcheck":
+        return healthcheck(settings)
+    if args.command == "backup":
+        from .ops import backup_sqlite
+        path = backup_sqlite(settings.database_url, args.dest, args.keep_days)
+        print(f"Backup written and verified: {path}")
+        return 0
 
     import uvicorn
     from .app import create_app

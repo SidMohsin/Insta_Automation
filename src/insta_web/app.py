@@ -1,7 +1,7 @@
 """FastAPI application for the onboarding vertical slice."""
 import hmac
 import logging
-from datetime import date
+from datetime import date, timedelta
 import math
 import secrets
 from pathlib import Path
@@ -27,6 +27,8 @@ from . import applier as ap
 from . import health as hl
 from . import reports as rp
 from . import planner as pl
+from . import sheet_sync as ss
+from . import metric_history as mh
 from . import sheet_inspect as si
 from . import sources as src_svc
 from . import worker as wk
@@ -206,6 +208,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     async def _csrf(request, exc):
         return render(request, "error.html", status_code=403,
                       title="Form expired", message="Please reload the page and try again.")
+
+    # ------------------------------------------------------------ liveness (no sign-in, no data)
+    @app.get("/healthz")
+    def healthz(db=Depends(get_db)):
+        from . import ops
+        summary = ops.health_summary(db)
+        return JSONResponse(summary, status_code=200 if summary["status"] == "ok" else 503)
 
     # ------------------------------------------------------------ auth
     @app.get("/login", response_class=HTMLResponse)
@@ -752,8 +761,9 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         milestones = {v.media.id: ms.milestone_for(db, v.media.id) for v in views}
         too_late = {v.media.id for v in views if v.media.published_at and v.media.first_seen_at
                     and ms.age_hours(v.media.published_at, v.media.first_seen_at) >= ms.LATE_HOURS}
+        history = {v.media.id: mh.pairs(db, v.media.id, ("views", "reach", "total_interactions")) for v in views}
         return render(request, "media.html", user=user, a=acc, views=views, totals=totals,
-                      runs=runs, errors=errors, max_media=settings.ingest_max_media,
+                      runs=runs, errors=errors, max_media=settings.ingest_max_media, history=history,
                       milestones=milestones, too_late=too_late, ms_hours=(ms.MILESTONE_HOURS, ms.LATE_HOURS))
 
 
@@ -764,9 +774,22 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             raise svc.AccessDenied("source")
         return source
 
+    def _service_account_email() -> str:
+        """Public identifier of the app's Google service account (not a secret), shown so people
+        know whom to share their sheet with."""
+        try:
+            import json
+            with open(settings.google_service_account_file, encoding="utf-8") as fh:
+                return str(json.load(fh).get("client_email", ""))
+        except (OSError, ValueError, TypeError):
+            return ""
+
+    app.state.service_account_email = _service_account_email()
+
     def _sheet_error_text(e: SheetsError) -> str:
-        hint = {"permission": "Share the sheet with the service account email (Viewer is enough).",
-                "not_found": "Check the URL, and share the sheet with the service account email.",
+        who = app.state.service_account_email or "the service account email"
+        hint = {"permission": f"Share the sheet with the service account ({who}) as Editor.",
+                "not_found": f"Check the URL, and share the sheet with the service account ({who}) as Editor.",
                 "api_disabled": "Enable the Google Sheets API for the service account's Cloud project.",
                 "auth": "Check GOOGLE_SERVICE_ACCOUNT_FILE in .env."}.get(e.kind, "")
         return f"Google Sheets: {redact(str(e))[:300]} {hint}".strip()
@@ -778,13 +801,12 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         if ids is not None:
             q = q.where(m.SheetSource.client_id.in_(ids or {-1}))
         return render(request, "sources.html", user=user, sources=list(db.scalars(q)),
-                      clients=svc.visible_clients(db, user), can_manage=svc.can_manage_clients(user))
+                      clients=svc.visible_clients(db, user), can_manage=True,  # members set up their sheets
+                      service_account_email=app.state.service_account_email)
 
     @app.post("/sources/validate", response_class=HTMLResponse, dependencies=[Depends(check_csrf)])
     def source_validate(request: Request, client_id: int = Form(...), sheet: str = Form(...),
                         user=Depends(current_user), db=Depends(get_db)):
-        if not svc.can_manage_clients(user):
-            raise svc.AccessDenied("source")
         svc.require_client(db, user, client_id)
         try:
             sid = si.parse_spreadsheet_ref(sheet)
@@ -802,8 +824,6 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     def source_create(request: Request, client_id: int = Form(...), spreadsheet_id: str = Form(...),
                       title: str = Form(""), tab: str = Form(...), is_test_copy: str = Form(""),
                       user=Depends(current_user), db=Depends(get_db)):
-        if not svc.can_manage_clients(user):
-            raise svc.AccessDenied("source")
         svc.require_client(db, user, client_id)
         try:
             source = src_svc.create_source(db, user, client_id, si.parse_spreadsheet_ref(spreadsheet_id), title,
@@ -829,11 +849,17 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount))}
         plans = list(db.scalars(select(m.WritePlan).where(m.WritePlan.source_id == source.id)
                                 .order_by(m.WritePlan.id.desc()).limit(5)))
+        last_sync = ss.latest_run(db, source.id)
         return render(request, "source.html", user=user, source=source, fields=si.FIELDS,
                       mapping={mp.column_index: mp for mp in src_svc.mappings(db, source.id).values()},
                       scan=scan, rows=rows, status_filter=status, accounts=accounts,
-                      can_manage=svc.can_manage_clients(user), plan_settings=pl.effective_settings(source),
-                      reach_options=pl.REACH_OPTIONS, engagement_options=pl.ENGAGEMENT_OPTIONS, plans=plans)
+                      can_manage=True, plan_settings=pl.effective_settings(source),
+                      reach_options=pl.REACH_OPTIONS, engagement_options=pl.ENGAGEMENT_OPTIONS, plans=plans,
+                      last_sync=last_sync, write_blockers=ss.write_blockers(settings, source),
+                      approval_blockers=ss.approval_blockers(source), intervals=ss.INTERVALS,
+                      lifetime_policies=ss.LIFETIME_POLICIES, live_fields=src_svc.LIVE_FIELDS,
+                      seven_day_fields=src_svc.METRIC_FIELDS, addable=ss.addable_fields(db, source),
+                      add_blockers=ss.add_blockers(settings, source))
 
     @app.post("/sources/{source_id}/inspect", dependencies=[Depends(check_csrf)])
     def source_inspect(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
@@ -850,8 +876,6 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     @app.post("/sources/{source_id}/mapping", dependencies=[Depends(check_csrf)])
     async def source_mapping(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
-        if not svc.can_manage_clients(user):
-            raise svc.AccessDenied("mapping")
         form = await request.form()
         choices = {}
         for key, value in form.items():
@@ -869,8 +893,132 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         audit.record(db, "source.mapping_confirm", actor=user, entity_type="sheet_source", entity_id=source.id,
                      client_id=source.client_id,
                      details={"fields": [f"{r.column_letter}={r.field}" for r in rows]})
-        flash(request, "ok", f"Mapping confirmed ({len(rows)} columns).")
+        revoked = _revoke_writes(db, source, user, "mapping changed")
+        flash(request, "ok", f"Mapping confirmed ({len(rows)} columns)."
+              + (" Write approval was withdrawn; run a dry run and approve again." if revoked else ""))
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+
+    # ------------------------------------------------------------ automatic sheet sync
+    def _revoke_writes(db, source, user, why) -> bool:
+        if source.sync_mode != "write":
+            return False
+        source.sync_mode = "dry_run"
+        source.write_approved_at = source.write_approved_by_user_id = source.write_approved_fingerprint = None
+        db.commit()
+        audit.record(db, "sheet.write_revoked", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details={"reason": why})
+        return True
+
+    @app.post("/sources/{source_id}/sync-settings", dependencies=[Depends(check_csrf)])
+    def sync_settings(request: Request, source_id: int, sync_enabled: str = Form(""),
+                      sync_interval_minutes: int = Form(ss.DEFAULT_INTERVAL), lifetime_policy: str = Form("refresh"),
+                      auto_write_7d: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        if sync_interval_minutes not in ss.INTERVALS or lifetime_policy not in ss.LIFETIME_POLICIES:
+            flash(request, "error", "Choose a valid interval and lifetime policy.")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        old = {"enabled": source.sync_enabled, "interval": source.sync_interval_minutes,
+               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d}
+        enable = bool(sync_enabled)
+        if enable and not source.sync_enabled:
+            source.next_sync_at = utcnow()          # due at the next worker cycle
+        elif enable and source.sync_interval_minutes != sync_interval_minutes and source.last_sync_at:
+            source.next_sync_at = as_utc(source.last_sync_at) + timedelta(minutes=sync_interval_minutes)
+        source.sync_enabled, source.sync_interval_minutes = enable, sync_interval_minutes
+        source.lifetime_policy, source.auto_write_7d = lifetime_policy, bool(auto_write_7d)
+        source.sync_settings_updated_at, source.sync_settings_updated_by_user_id = utcnow(), user.id
+        db.commit()
+        new = {"enabled": source.sync_enabled, "interval": source.sync_interval_minutes,
+               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d}
+        audit.record(db, "sheet.sync_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details={"from": str(old), "to": str(new)})
+        flash(request, "ok", "Automatic sync settings saved.")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/sync-now", dependencies=[Depends(check_csrf)])
+    def sync_now(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        try:
+            c = cipher()
+        except CryptoError as e:
+            flash(request, "error", f"Stored credentials cannot be read ({e}).")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        run = ss.run_source(db, source, cipher=c, settings=settings, graph_factory=app.state.graph_factory,
+                            reader_factory=app.state.sheets_reader_factory,
+                            writer_factory=app.state.sheets_writer_factory, trigger="manual", user=user)
+        if run is None:
+            flash(request, "error", "This sheet is being synchronized right now. Try again in a few minutes.")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        label = "Dry run" if run.mode == "dry_run" else "Sync"
+        flash(request, "ok" if run.status in ("completed", "partial") else "error",
+              f"{label} {run.status}." + (f" {run.error_summary}" if run.error_summary else ""))
+        return RedirectResponse(f"/sheet-syncs/{run.id}", status_code=303)
+
+    @app.post("/sources/{source_id}/approve-writes", dependencies=[Depends(check_csrf)])
+    def approve_writes(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        problems = ss.approval_blockers(source)
+        if problems:
+            flash(request, "error", "Writes cannot be approved yet: " + " ".join(problems))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        source.sync_mode, source.write_approved_at = "write", utcnow()
+        source.write_approved_by_user_id, source.write_approved_fingerprint = user.id, source.header_fingerprint
+        db.commit()
+        audit.record(db, "sheet.write_approved", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details={"fingerprint": source.header_fingerprint,
+                                                          "dry_run_at": str(source.last_dry_run_at)})
+        still = ss.write_blockers(settings, source)
+        flash(request, "ok", "Writes approved for this sheet." + (" Still blocked: " + " ".join(still) if still else ""))
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/revoke-writes", dependencies=[Depends(check_csrf)])
+    def revoke_writes(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        _revoke_writes(db, source, user, "revoked by user")
+        flash(request, "ok", "This sheet is back in dry-run mode.")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/add-columns", dependencies=[Depends(check_csrf)])
+    async def add_columns(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        source = _require_source(db, user, source_id)
+        form = await request.form()
+        fields = [k.removeprefix("add_") for k in form.keys() if k.startswith("add_")]
+        try:
+            cells = ss.add_columns(db, source, user, fields, settings,
+                                   app.state.sheets_reader_factory(source.spreadsheet_id),
+                                   app.state.sheets_writer_factory(source.spreadsheet_id))
+        except (ss.SetupError, src_svc.SourceError) as e:
+            db.rollback()
+            flash(request, "error", str(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        except SheetsError as e:
+            db.rollback()
+            flash(request, "error", _sheet_error_text(e))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        audit.record(db, "sheet.columns_added", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details={"cells": cells, "fields": fields})
+        revoked = _revoke_writes(db, source, user, "columns added")
+        flash(request, "ok", f"Added and mapped {len(cells)} column(s) ({cells[0]}–{cells[-1]})."
+              + (" Run Sync now (dry run) and approve writes again." if revoked else " Run Sync now to preview."))
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.get("/sheet-syncs/{run_id}", response_class=HTMLResponse)
+    def sheet_sync_page(request: Request, run_id: int, outcome: str | None = None,
+                        user=Depends(current_user), db=Depends(get_db)):
+        run = db.get(m.SheetSyncRun, run_id)
+        if run is None:
+            raise svc.AccessDenied("sheet sync")
+        source = _require_source(db, user, run.source_id)
+        items = ss.run_items(db, run.id)
+        shown = [i for i in items if outcome is None or i.outcome == outcome]
+        accounts = {a.id: a for a in db.scalars(select(m.InstagramAccount).where(
+            m.InstagramAccount.client_id == source.client_id))}
+        outcomes = {}
+        for i in items:
+            outcomes[i.outcome] = outcomes.get(i.outcome, 0) + 1
+        return render(request, "sheet_sync.html", user=user, run=run, source=source, items=shown,
+                      outcomes=outcomes, outcome_filter=outcome, accounts=accounts, fields=si.FIELDS)
 
     @app.post("/sources/{source_id}/scan", dependencies=[Depends(check_csrf)])
     def source_scan(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
@@ -895,8 +1043,6 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                              engagement_metric: str = Form("total_interactions"), include_late: str = Form(""),
                              allow_ageless_columns: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
-        if not svc.can_manage_clients(user):
-            raise svc.AccessDenied("plan settings")
         if reach_metric not in pl.REACH_OPTIONS or engagement_metric not in pl.ENGAGEMENT_OPTIONS:
             flash(request, "error", "Unknown metric definition.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
@@ -940,7 +1086,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         return render(request, "plan.html", user=user, plan=plan, source=source, items=items,
                       decision_filter=decision, decisions=pl.DECISIONS, accounts=accounts,
                       blockers=ap.blockers(settings, source, plan), runs=runs,
-                      can_manage=svc.can_manage_clients(user), done_ids=ap.done_item_ids(db, plan.id))
+                      can_manage=True, done_ids=ap.done_item_ids(db, plan.id))
 
     # ------------------------------------------------------------ Phase 8: guarded apply (test copies only)
     @app.post("/plans/{plan_id}/apply", dependencies=[Depends(check_csrf)])
@@ -950,8 +1096,6 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         if plan is None:
             raise svc.AccessDenied("plan")
         source = _require_source(db, user, plan.source_id)
-        if not svc.can_manage_clients(user):
-            raise svc.AccessDenied("apply")
         if not reviewed:
             flash(request, "error", "Tick the box confirming you reviewed every proposed cell.")
             return RedirectResponse(f"/plans/{plan_id}", status_code=303)
@@ -1024,12 +1168,16 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                 "assignees": assignees, "types": types}
 
     @app.get("/reports", response_class=HTMLResponse)
-    def reports_page(request: Request, view: str = "posts", user=Depends(current_user), db=Depends(get_db)):
+    def reports_page(request: Request, view: str = "posts", sort: str = rp.DEFAULT_RANKING,
+                     user=Depends(current_user), db=Depends(get_db)):
         f = _filters(request)
         rows = rp.post_rows(db, user, f)
-        view = view if view in ("posts", "week", "month") else "posts"
+        view = view if view in ("posts", "week", "month", "top") else "posts"
         summary = rp.summaries(rows, view) if view in ("week", "month") else []
+        sort = sort if sort in rp.RANKINGS else rp.DEFAULT_RANKING
+        top, unranked = rp.top_posts(rows, sort) if view == "top" else ([], 0)
         return render(request, "reports.html", user=user, view=view, f=f, rows=rows, summary=summary,
+                      top=top, unranked=unranked, sort=sort, rankings=rp.RANKINGS, er=rp.engagement_rate,
                       metrics=rp.METRICS, labels=rp.LABELS, note=rp.ENGAGEMENT_NOTE,
                       query=request.url.query, **_filter_options(db, user))
 

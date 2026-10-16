@@ -19,7 +19,9 @@ class SourceError(Exception):
     pass
 
 
-METRIC_FIELDS = {k for k, v in si.FIELDS.items() if v["kind"] == "metric"}
+METRIC_FIELDS = {k for k, v in si.FIELDS.items() if v["kind"] == "metric"}   # 7-day fields
+LIVE_FIELDS = si.LIVE_FIELDS                                                    # lifetime / change fields
+WRITE_FIELDS = METRIC_FIELDS | LIVE_FIELDS
 REQUIRED_FIELDS = ("live_link",)
 
 
@@ -82,8 +84,11 @@ def confirm_mapping(db: Session, user: m.User, src: m.SheetSource, choices: dict
         if i not in cols:
             raise SourceError(f"Column {i} does not exist in the inspected sheet.")
         c = cols[i]
-        if f in METRIC_FIELDS and c["formula_column"]:
+        if f in WRITE_FIELDS and c["formula_column"]:
             raise SourceError(f"Column {c['letter']} contains formulas and cannot receive metric values.")
+        if f in LIVE_FIELDS and c.get("age") is not None:
+            raise SourceError(f"Column {c['letter']} states a {c['age']} measurement age and cannot receive "
+                              f"lifetime/change values ({si.FIELDS[f]['label']}).")
         if c.get("protected_reason"):
             raise SourceError(f"Column {c['letter']} ({c['header'].strip()}) is protected: {c['protected_reason']}.")
         age = c.get("age")
@@ -98,7 +103,8 @@ def confirm_mapping(db: Session, user: m.User, src: m.SheetSource, choices: dict
         c = cols[i]
         rows.append(m.ColumnMapping(source_id=src.id, column_index=i, column_letter=c["letter"],
                                     header=c["header"][:500], field=f,
-                                    write_policy="fill_if_empty" if f in METRIC_FIELDS else "never",
+                                    write_policy=("fill_if_empty" if f in METRIC_FIELDS else
+                                                  "managed" if f in LIVE_FIELDS else "never"),
                                     confidence=c["confidence"] if c["proposed_field"] == f else 0.0,
                                     confirmed_by_user_id=user.id))
     db.add_all(rows)

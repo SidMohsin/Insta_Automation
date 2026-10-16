@@ -23,6 +23,7 @@ from .db import as_utc, utcnow
 WORKER_STALE = timedelta(hours=2)
 FAILED_RUN_WINDOW = timedelta(hours=24)
 APPLY_WINDOW = timedelta(days=7)
+SYNC_OVERDUE = timedelta(hours=2)  # a due sheet sync this late means the worker is not running
 EXPIRY_WARN_DAYS = 14
 LEDGER_PROBLEMS = ("skipped_not_blank", "skipped_formula", "skipped_row_changed", "failed", "verify_failed")
 
@@ -93,6 +94,22 @@ def alerts(db: Session, user: m.User, now=None) -> list[Alert]:
             out.append(Alert("sheet_" + src.status, "warning" if src.status == "drifted" else "error",
                              f"Sheet '{src.spreadsheet_title or src.spreadsheet_id} / {src.tab_name}': {what}.",
                              f"/sources/{src.id}"))
+
+    # Automatic sheet sync: last run failed/blocked/partial, or overdue (worker not running).
+    for src in db.scalars(select(m.SheetSource).where(m.SheetSource.sync_enabled.is_(True))
+                          .order_by(m.SheetSource.id)):
+        if not _in_scope(ids, src.client_id):
+            continue
+        name = f"'{src.spreadsheet_title or src.spreadsheet_id} / {src.tab_name}'"
+        if src.last_sync_status in ("failed", "blocked", "partial"):
+            out.append(Alert("sheet_sync", "warning" if src.last_sync_status == "partial" else "error",
+                             f"Automatic sync of {name} {src.last_sync_status}"
+                             + (f": {src.last_sync_error[:160]}" if src.last_sync_error else "."),
+                             f"/sources/{src.id}"))
+        elif src.next_sync_at and as_utc(src.next_sync_at) < now - SYNC_OVERDUE:
+            out.append(Alert("sheet_sync", "warning",
+                             f"Automatic sync of {name} is overdue since {as_utc(src.next_sync_at):%Y-%m-%d %H:%M} UTC "
+                             f"(is the worker running?).", f"/sources/{src.id}"))
 
     for run in db.scalars(select(m.ApplyRun).where(m.ApplyRun.started_at >= now - APPLY_WINDOW)
                           .order_by(m.ApplyRun.id.desc())):

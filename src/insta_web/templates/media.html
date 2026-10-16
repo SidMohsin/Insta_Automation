@@ -36,7 +36,7 @@
 {% if views %}<span class="meta">{% if totals.media > views|length %}Showing the newest {{ views|length }} of {{ totals.media }}.{% else %}{{ views|length }} item(s){% endif %}</span>{% endif %}</div>
 {% if views %}
 <div class="table-wrap stack-sm"><table>
-<thead><tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th><th>7-day value</th></tr></thead>
+<thead><tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th><th>Change since previous capture</th><th>7-day value</th></tr></thead>
 <tbody>
 {% for v in views %}{% set x = v.media %}
 <tr>
@@ -49,6 +49,9 @@
 {% for name, s in v.metrics.items() %}<span>{{ name }}: {% if s.status == 'ok' %}<strong>{{ s.value | metric }}</strong>{% else %}<span class="muted" title="{{ s.detail or '' }}">{{ s.status }}</span>{% endif %}</span>{% endfor %}
 </div>{% else %}<span class="muted">No observations yet</span>{% endif %}</td>
 <td class="small muted nowrap" data-label="Captured">{{ v.captured_at.strftime('%Y-%m-%d %H:%M') if v.captured_at else "" }}</td>
+<td class="small" data-label="Change since previous capture">{% set h = history.get(x.id, {}) %}{% set pv = h.get('views') %}
+{% if pv and pv.previous_at %}<div class="metrics">{% for k, label in (('views', 'views'), ('reach', 'reach (est.)'), ('total_interactions', 'interactions')) %}{% set p = h.get(k) %}<span>{{ label }}: {% if p and p.change is not none %}<strong>{{ '%+d' % p.change if p.change == p.change|int else '%+.2f' % p.change }}</strong>{% else %}<span class="muted">n/a</span>{% endif %}</span>{% endfor %}</div>
+<span class="sub">{{ pv.previous_at.strftime('%m-%d %H:%M') }} &rarr; {{ pv.current_at.strftime('%m-%d %H:%M') }} UTC</span>{% else %}<span class="muted">{{ pv.reason if pv else 'no capture yet' }}</span>{% endif %}</td>
 <td class="small" data-label="7-day value">{% set mv = milestones.get(x.id) %}{% if mv %}
 <div>{% if mv.is_late %}<span class="pill run-partial">late</span> {% endif %}<span class="muted">at {{ '%.1f' % mv.age_hours }} h</span></div>
 <div class="metrics">{% for name, (st, val) in mv.values.items() %}<span>{{ name }}: {% if st == 'ok' %}<strong>{{ val | metric }}</strong>{% else %}<span class="muted">{{ st }}</span>{% endif %}</span>{% endfor %}</div>
