@@ -27,8 +27,11 @@ from . import sheet_inspect as si
 from . import sources as src_svc
 from .db import as_utc, utcnow
 
+# "window": when the sheet's milestone columns (views_7d etc.) are measured: 7 or 30 days
+# ("1d" only for testing). Sheets connected before this setting existed keep 7 days.
 DEFAULT_SETTINGS = {"reach_metric": "reach", "engagement_metric": "total_interactions",
-                    "include_late": False, "allow_ageless_columns": False}
+                    "include_late": False, "allow_ageless_columns": False, "window": "7d"}
+SHEET_WINDOWS = ("7d", "30d")
 REACH_OPTIONS = {"reach": ["reach"]}
 ENGAGEMENT_OPTIONS = {"total_interactions": ["total_interactions"],
                       "sum_basic": ["likes", "comments", "shares", "saved"]}
@@ -61,13 +64,25 @@ def effective_settings(source: m.SheetSource) -> dict:
         s["engagement_metric"] = DEFAULT_SETTINGS["engagement_metric"]
     s["include_late"] = bool(s["include_late"])
     s["allow_ageless_columns"] = bool(s["allow_ageless_columns"])
+    if s["window"] not in sheet_windows():
+        s["window"] = DEFAULT_SETTINGS["window"]
     return s
 
 
+def sheet_windows() -> tuple[str, ...]:
+    """Windows a sheet may choose for its milestone columns (1 day only when testing is on)."""
+    return (("1d",) if ms.test_windows_enabled() else ()) + SHEET_WINDOWS
+
+
+def field_window(field: str, settings: dict) -> str:
+    """The milestone a metric field is filled from: fixed for 90-day fields, else the sheet's window."""
+    return si.FIELDS[field].get("window") or settings["window"]
+
+
 def source_metrics(field: str, settings: dict) -> list[str]:
-    if field == "reach_7d":
+    if field in ("reach_7d", "reach_90d"):
         return REACH_OPTIONS[settings["reach_metric"]]
-    if field == "engagement_7d":
+    if field in ("engagement_7d", "engagement_90d"):
         return ENGAGEMENT_OPTIONS[settings["engagement_metric"]]
     return [si.FIELDS[field]["metric"]]
 
@@ -88,16 +103,18 @@ def same_value(existing, value: float) -> bool:
         return False
 
 
-def _no_milestone_reason(media: m.Media, now) -> str:
+def _no_milestone_reason(media: m.Media, now, window: str = m.MILESTONE_7D) -> str:
+    label = ms.WINDOW_ADJ[window]
+    hours, late = ms.WINDOWS[window]
     if media.published_at is None:
-        return "publish time unknown; no 7-day value"
+        return f"publish time unknown; no {label} value"
     seen = ms.age_hours(media.published_at, media.first_seen_at)
     age = ms.age_hours(media.published_at, now)
-    if seen >= ms.LATE_HOURS:
-        return f"post first seen {seen:.0f} h after publishing; a 7-day value cannot exist"
-    if age < ms.MILESTONE_HOURS:
-        return f"7-day window not reached yet (post is {age:.0f} h old)"
-    return "no 7-day capture recorded (the worker must run between 168 h and 192 h after publishing)"
+    if seen >= late:
+        return f"post first seen {seen:.0f} h after publishing; a {label} value cannot exist"
+    if age < hours:
+        return f"{label} window not reached yet (post is {age:.0f} h old)"
+    return f"no {label} capture recorded (the worker must run between {hours} h and {late} h after publishing)"
 
 
 @dataclass
@@ -110,9 +127,12 @@ class SevenDay:
 
 def decide_7d(field: str, header: str, existing, formula, res, first_row_of: dict, settings: dict,
               milestone, media, now) -> SevenDay:
-    """The single 7-day cell decision used by the manual preview AND the automatic sync.
-    `milestone`/`media` are only consulted for matched, non-duplicate post rows."""
+    """The single milestone-cell decision (7/30/90 days) used by the manual preview AND the
+    automatic sync. `milestone` must be the field's window (field_window); `milestone`/`media`
+    are only consulted for matched, non-duplicate post rows."""
     metrics = source_metrics(field, settings)
+    window = field_window(field, settings)
+    label = ms.WINDOW_ADJ[window]
     if isinstance(formula, str) and formula.startswith("="):
         return SevenDay(FORMULA_CELL, "cell contains a formula; never written")
     if res.duplicate:
@@ -124,7 +144,7 @@ def decide_7d(field: str, header: str, existing, formula, res, first_row_of: dic
                                  "to plan it")
     mv = milestone
     if mv is None:
-        return SevenDay(NO_MILESTONE, _no_milestone_reason(media, now))
+        return SevenDay(NO_MILESTONE, _no_milestone_reason(media, now, window))
     if mv.is_late and not settings["include_late"]:
         return SevenDay(LATE, f"late value available (captured at {mv.age_hours:.1f} h); excluded by the "
                               f"'include late values' setting", milestone=mv)
@@ -132,12 +152,12 @@ def decide_7d(field: str, header: str, existing, formula, res, first_row_of: dic
     bad = [x for x, p in zip(metrics, parts) if p is None or p[0] != m.SNAP_OK or p[1] is None]
     if bad:
         status = {x: (mv.values.get(x) or ("not captured",))[0] for x in bad}
-        return SevenDay(UNAVAILABLE, "metric not available in the 7-day capture: "
+        return SevenDay(UNAVAILABLE, f"metric not available in the {label} capture: "
                         + ", ".join(f"{k} ({v})" for k, v in status.items()), milestone=mv)
     value = sum(p[1] for p in parts)
     late_note = f" (late capture at {mv.age_hours:.1f} h)" if mv.is_late else ""
     if is_blank(existing):
-        return SevenDay(PROPOSE, f"blank cell; 7-day value captured at {mv.age_hours:.1f} h{late_note}",
+        return SevenDay(PROPOSE, f"blank cell; {label} value captured at {mv.age_hours:.1f} h{late_note}",
                         fmt(value), mv)
     if same_value(existing, value):
         return SevenDay(SAME, "cell already holds this value; nothing to write", fmt(value), mv)
@@ -172,7 +192,7 @@ def build_plan(db: Session, user: m.User | None, source: m.SheetSource, reader, 
         if si.manual_metric_reason(h):
             raise PlanError(f"Column {mp.column_letter} is a protected manual metric; review the mapping.")
         age = si.detect_age(h)
-        if age is not None and age != si.METRIC_AGE:
+        if not si.age_fits(mp.field, age, settings["window"]):
             raise PlanError(f"Column {mp.column_letter} states a {age} measurement age; review the mapping.")
 
     li = maps["live_link"].column_index
@@ -208,11 +228,12 @@ def build_plan(db: Session, user: m.User | None, source: m.SheetSource, reader, 
                                  existing_value=None if is_blank(existing) else str(existing)[:200],
                                  decision="", reason="")
             items.append(it)
-            if res.status == lk.MATCHED and not res.duplicate and res.media_id not in milestone_cache:
-                milestone_cache[res.media_id] = ms.milestone_for(db, res.media_id)
+            window = field_window(mp.field, settings)
+            if res.status == lk.MATCHED and not res.duplicate and (res.media_id, window) not in milestone_cache:
+                milestone_cache[(res.media_id, window)] = ms.milestone_for(db, res.media_id, window)
                 media_cache[res.media_id] = db.get(m.Media, res.media_id)
             d = decide_7d(mp.field, headers[mp.column_index], existing, formula, res, first_row_of, settings,
-                          milestone_cache.get(res.media_id), media_cache.get(res.media_id), now)
+                          milestone_cache.get((res.media_id, window)), media_cache.get(res.media_id), now)
             it.decision, it.reason, it.proposed_value = d.decision, d.reason, d.proposed_value
             if d.milestone is not None:
                 mv = d.milestone

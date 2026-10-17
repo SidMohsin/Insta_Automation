@@ -277,6 +277,9 @@ def check_config(env_file=None) -> int:
     print(f"Redirect URI: {settings.meta_redirect_uri}")
     scope = ("@" + settings.google_workspace_domain + " accounts") if settings.google_workspace_domain else "any Google account"
     print(f"Google sign-in: {'configured, invite-only, ' + scope if settings.google_configured else 'not configured (missing ' + ', '.join(settings.missing_google_settings()) + ')'}")
+    from .milestones import test_windows_enabled
+    if test_windows_enabled():
+        print("WARNING: ALLOW_TEST_WINDOWS is on (1-day test milestones). Turn it off on servers with real sheets.")
     if not problems:
         print("OK: no configuration problems found.")
         return 0

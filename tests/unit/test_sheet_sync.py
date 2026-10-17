@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from insta_sync.errors import SheetsError
 from insta_web import metric_history as mh
 from insta_web import models as m
+from insta_web import planner as pl
 from insta_web import sheet_inspect as si
 from insta_web import sheet_sync as ss
 from insta_web import sources as src_svc
@@ -179,9 +180,11 @@ def world(tmp_path):
         ids.update(admin=admin.id, ca=ca.id, cb=cb.id, alpha=accs["alpha"].id, beta=accs["beta"].id)
         # connect + map the shared sheet (client A) through the real services
         src = src_svc.create_source(db, admin, ca.id, SID, "Shared Test Tracker", TAB, book, allow_writes=True)
+        src.plan_settings, src.auto_write_7d = {"window": "7d"}, False   # most tests cover a 7-day sheet
         src_svc.confirm_mapping(db, admin, src, CHOICES)
         other = src_svc.create_source(db, admin, cb.id, OTHER_SID, "Other Client Test", TAB, other_book,
                                       allow_writes=True)
+        other.plan_settings, other.auto_write_7d = {"window": "7d"}, False
         src_svc.confirm_mapping(db, admin, other, {1: "live_link", 4: "lifetime_views"})
         ids.update(src=src.id, other=other.id)
     meta.insights.update({"M_ALPHA1": {"views": 100, "reach": 80, "total_interactions": 10},
@@ -349,7 +352,7 @@ def test_seven_day_fill_blank_only_and_auto_switch(world):
     approve(world)
     run = sync(world, write_enabled=True)          # ALPHA1 is 170 h old: this capture records the milestone
     it = items(world, run.id)
-    assert "automatic 7-day writing is off" in it[(3, "views_7d")][2] and world["book"].cell("D3") == ""
+    assert "automatic writing of milestone values" in it[(3, "views_7d")][2] and world["book"].cell("D3") == ""
     assert "7-day window not reached" in it[(4, "views_7d")][2]
     with world["sf"]() as db:
         db.get(m.SheetSource, world["ids"]["src"]).auto_write_7d = True
@@ -635,6 +638,7 @@ def test_second_tab_of_same_spreadsheet_is_independent(world):
         db.rollback()
         s2 = src_svc.create_source(db, admin, world["ids"]["ca"], SID, "Shared", "Second tab", tab2,
                                    allow_writes=True)
+        s2.plan_settings = {"window": "7d"}
         src_svc.confirm_mapping(db, admin, s2, CHOICES)
         s2.sync_mode, s2.write_approved_fingerprint = "write", s2.header_fingerprint
         db.commit()
@@ -858,3 +862,148 @@ def test_all_gates_open_writes_positive_control(world):
     approve(world)
     run = sync(world, write_enabled=True)
     assert run.mode == "write" and world["book"].writes                  # the gates above are real
+
+
+# ------------------------------------------------------------------ 7 / 30 / 90-day milestones (per-sheet age)
+def age_post(w, shortcode, hours):
+    """Make a post `hours` old at NOW, first seen one hour after publishing (stored media row and the
+    fake Instagram listing, which discovery reads publish times from)."""
+    for items_ in w["meta"].listings.values():
+        for it in items_:
+            if it["id"] == f"M_{shortcode}":
+                it["timestamp"] = (NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    with w["sf"]() as db:
+        media = db.scalar(select(m.Media).where(m.Media.shortcode == shortcode))
+        media.published_at = NOW - timedelta(hours=hours)
+        media.first_seen_at = media.published_at + timedelta(hours=1)
+        db.commit()
+
+
+def set_window(w, window, auto=True):
+    with w["sf"]() as db:
+        src = db.get(m.SheetSource, w["ids"]["src"])
+        src.plan_settings, src.auto_write_7d = {"window": window}, auto
+        db.commit()
+
+
+def test_new_sheets_default_to_30_days_written_automatically(world):
+    with world["sf"]() as db:
+        admin = db.get(m.User, world["ids"]["admin"])
+        src = src_svc.create_source(db, admin, world["ids"]["ca"], SID, "Shared", "Fresh tab", FakeBook())
+        assert pl.effective_settings(src)["window"] == "30d" and src.auto_write_7d and not src.writes_allowed
+
+
+def test_30_day_sheet_writes_the_30_day_value_once(world):
+    age_post(world, "ALPHA1", 725)                                       # 30 days + 5 h
+    age_post(world, "BETA22", 170)                                       # 7 days: not 30 yet
+    set_window(world, "30d")
+    sync(world)
+    approve(world)
+    run = sync(world, write_enabled=True, now=NOW + timedelta(minutes=5))
+    it = items(world, run.id)
+    assert world["book"].cell("D3") == 100 and "30-day value" in it[(3, "views_7d")][2]
+    assert world["book"].cell("D4") == "" and "30-day window not reached" in it[(4, "views_7d")][2]
+    with world["sf"]() as db:
+        rows = db.execute(select(m.Milestone.milestone, m.Milestone.is_late).join(m.Media)
+                          .where(m.Media.shortcode == "ALPHA1")).all()
+        assert set(rows) == {("7d", True), ("30d", False)}               # the 7-day one is late (unused)
+    world["meta"].insights["M_ALPHA1"] = {"views": 999, "reach": 1, "total_interactions": 1}
+    sync(world, write_enabled=True, now=NOW + timedelta(hours=3))
+    assert world["book"].cell("D3") == 100                               # written once, never refreshed
+
+
+def test_7_day_sheet_never_uses_the_30_day_value(world):
+    age_post(world, "ALPHA1", 725)
+    set_window(world, "7d")
+    sync(world)
+    approve(world)
+    run = sync(world, write_enabled=True, now=NOW + timedelta(minutes=5))
+    assert world["book"].cell("D3") == ""                                # its 7-day capture is late: excluded
+    assert "late value available" in items(world, run.id)[(3, "views_7d")][2]
+
+
+def add_90_day_column(w):
+    """Append a 'Views – at 90 days' column and map it (re-inspect + confirm, like the web flow)."""
+    book = w["book"]
+    for grid in (book.values, book.formulas):
+        for r, row in enumerate(grid):
+            row.append("Views – at 90 days" if r == 1 else "")
+    with w["sf"]() as db:
+        src = db.get(m.SheetSource, w["ids"]["src"])
+        src_svc.inspect_source(db, src, book)
+        src_svc.confirm_mapping(db, db.get(m.User, w["ids"]["admin"]), src, {**CHOICES, len(HEADERS): "views_90d"})
+    return si.col_letter(len(HEADERS) + 1)
+
+
+def test_90_day_column_is_written_once_at_90_days(world):
+    col = add_90_day_column(world)
+    age_post(world, "ALPHA1", 2165)                                      # 90 days + 5 h
+    age_post(world, "BETA22", 725)                                       # 30 days: no 90-day value yet
+    set_window(world, "30d")
+    sync(world)
+    approve(world)
+    run = sync(world, write_enabled=True, now=NOW + timedelta(minutes=5))
+    it = items(world, run.id)
+    assert world["book"].cell(f"{col}3") == 100 and "90-day value" in it[(3, "views_90d")][2]
+    assert world["book"].cell(f"{col}4") == "" and "90-day window not reached" in it[(4, "views_90d")][2]
+    assert world["book"].cell("D4") == 200                               # its 30-day value, same run
+
+
+def test_changing_the_age_withdraws_approval_and_1_day_needs_test_mode(world, monkeypatch):
+    c, csrf = web(world, "admin@x.com", "ADMIN")
+    sid = world["ids"]["src"]
+    sync(world)
+    approve(world)
+    form = {"csrf_token": csrf, "sync_interval_minutes": "360", "lifetime_policy": "refresh", "auto_write_7d": "1"}
+    assert "1 day (testing only)" not in c.get(f"/sources/{sid}").text
+    r = c.post(f"/sources/{sid}/sync-settings", data={**form, "value_window": "1d"})
+    assert "Choose a valid measurement age" in r.text
+    r = c.post(f"/sources/{sid}/sync-settings", data={**form, "value_window": "30d"})
+    assert "write approval was withdrawn" in r.text
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert pl.effective_settings(src)["window"] == "30d" and src.sync_mode == "dry_run"
+        assert db.scalar(select(m.AuditLog).where(m.AuditLog.action == "sheet.write_revoked")).details["reason"] \
+            == "measurement age changed"
+    r = c.post(f"/sources/{sid}/plan-settings", data={"csrf_token": csrf, "reach_metric": "reach",
+                                                      "engagement_metric": "total_interactions"})
+    with world["sf"]() as db:                                            # other settings form keeps the age
+        assert pl.effective_settings(db.get(m.SheetSource, sid))["window"] == "30d"
+    monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
+    assert "1 day (testing only)" in c.get(f"/sources/{sid}").text
+    assert "write approval was withdrawn" not in c.post(f"/sources/{sid}/sync-settings",
+                                                        data={**form, "value_window": "1d"}).text  # not approved now
+
+
+def test_1_day_test_window_end_to_end(world, monkeypatch):
+    monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
+    age_post(world, "BETA22", 26)                                        # a day old, seen at 1 h
+    set_window(world, "1d")
+    sync(world)
+    approve(world)
+    run = sync(world, write_enabled=True, now=NOW + timedelta(minutes=5))
+    assert world["book"].cell("D4") == 200 and "1-day value" in items(world, run.id)[(4, "views_7d")][2]
+    monkeypatch.delenv("ALLOW_TEST_WINDOWS")
+    with world["sf"]() as db:                                            # test mode off: back to 7 days
+        assert pl.effective_settings(db.get(m.SheetSource, world["ids"]["src"]))["window"] == "7d"
+
+
+def test_worker_targets_each_window_once(world, monkeypatch):
+    from insta_web import milestones as ms
+    with world["sf"]() as db:
+        acc = db.scalar(select(m.InstagramAccount).where(m.InstagramAccount.ig_username == "alpha")).id
+    for hours, due in ((100, False), (170, True), (300, False), (725, True), (800, False), (2165, True)):
+        age_post(world, "ALPHA1", hours)
+        with world["sf"]() as db:
+            assert bool(ms.due_media(db, acc, NOW)) is due, hours
+    age_post(world, "ALPHA1", 725)
+    sync(world)                                                          # this capture records the 30-day value
+    with world["sf"]() as db:
+        assert ms.due_media(db, acc, NOW) == []                          # recorded: not targeted again
+    age_post(world, "ALPHA1", 26)
+    with world["sf"]() as db:
+        db.execute(m.Milestone.__table__.delete())
+        db.commit()
+        assert ms.due_media(db, acc, NOW) == []                          # 1 day: only in test mode
+        monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
+        assert len(ms.due_media(db, acc, NOW)) == 1

@@ -464,7 +464,8 @@ connected post of the sheet's client are touched.
 |---|---|---|---|
 | **Lifetime** (`Lifetime views (latest)`, reach, interactions, likes, comments, shares, saves) | Cumulative total reported by Meta at the latest capture. Media insights are lifetime-only (Meta fixes the period; no time range). Data can lag up to 48 h; reach is an estimate of unique accounts | Latest successful snapshot (`metric_snapshots`, append-only) | Refreshed every sync (`refresh`) or only into blank cells (`fill_blank`) |
 | **Previous / change** (`Previous capture …`, `… change since previous capture`, `Previous capture at (UTC)`) | The previous successful capture of the same post and metric, and current minus previous | Two snapshots; history is never overwritten | Same as lifetime; `n/a` when no comparable earlier capture exists |
-| **7-day** (`Views (7 days ageing)` etc.) | Performance during the post's **first seven days**: the lifetime counter captured once between 168 h and 192 h after publishing (late up to 216 h, excluded by default). Meta has no historical lookup, so a post first seen after 192 h can never get one | `milestones` rows linking to the source snapshot | Written only into **blank** cells, only when the sheet's *auto 7-day* setting is on; never overwritten |
+| **Milestone: 7 or 30 days** (`Views (7 days ageing)` etc.) | The lifetime counter captured **once** when the post reaches the sheet's chosen age: **7 days** (168–192 h) or **30 days** (720–744 h), set per sheet under *Fill the "7-day" columns with the value at* (new sheets: 30 days; Dabur keeps 30-day values under its "7 days ageing" headers). Later captures are marked late and excluded by default. Meta has no historical lookup, so a post first seen after the late cutoff can never get that value | `milestones` rows (`7d` / `30d`) linking to the source snapshot | Written **once**, only into **blank** cells, only when *Write milestone values automatically* is on; never overwritten |
+| **Milestone: 90 days** (optional `Views – at 90 days` etc.) | Same rule at 90 days (2160–2184 h), for sheets that want a long-term number. Unticked by default in *Add missing columns* | `milestones` rows (`90d`) | Same as above |
 
 A change is **not** "activity in the last hour/day": it is whatever Meta's counter moved between two
 captures (often 0 then a jump because of reporting lag), it can be negative (Meta revised a count),
@@ -484,7 +485,12 @@ replaces a valid value or becomes 0.
    into empty columns after the last used column and maps them; no existing cell changes (needs the same
    write permission as a sync).
 3. **Automatic sync** panel: tick *Synchronize automatically*, choose the interval (every hour, 6 h
-   (default), 12 h, 24 h), the lifetime policy, and whether 7-day values are written automatically.
+   (default), 12 h, 24 h), the lifetime policy, the **measurement age** of the milestone columns
+   (7 or 30 days; changing it withdraws write approval) and whether milestone values are written
+   automatically (on for new sheets).
+   *Testing only:* with `ALLOW_TEST_WINDOWS=1` in `.env` the age can also be **1 day**, so a real
+   milestone write can be watched within a day (post a new Reel, paste its link within a few hours).
+   Never set it on a server with real sheets.
 4. **Sync now** runs a **dry run** (the default mode) in the background: the run page refreshes itself
    until it finishes, then lists every row and cell with the value it *would* write and why other
    rows/cells are skipped. Nothing is written. A second click while it runs is refused (one sync per

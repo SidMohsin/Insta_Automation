@@ -293,10 +293,11 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
         db.commit()
         return _block(ctx, "The header row changed since the mapping was confirmed. Re-inspect the sheet and "
                            "confirm the mapping again.")
+    plan_settings = pl.effective_settings(source)
     for mp in write_maps:
         h = headers[mp.column_index] if mp.column_index < len(headers) else ""
         age = si.detect_age(h)
-        if si.manual_metric_reason(h) or (mp.field in src_svc.METRIC_FIELDS and age not in (None, si.METRIC_AGE)) \
+        if si.manual_metric_reason(h) or (mp.field in src_svc.METRIC_FIELDS and not si.age_fits(mp.field, age, plan_settings["window"])) \
                 or (mp.field in src_svc.LIVE_FIELDS and age is not None):
             return _block(ctx, f"Column {mp.column_letter} no longer fits its mapped field; review the mapping.")
 
@@ -331,7 +332,6 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
     for res in results:
         if res.shortcode and res.shortcode not in first_row_of:
             first_row_of[res.shortcode] = res.row
-    plan_settings = pl.effective_settings(source)
     ms_cache, media_cache = {}, {}
     for res in results:
         base = dict(run_id=run.id, row_number=res.row, link_status="duplicate" if res.duplicate else res.status,
@@ -349,7 +349,6 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
         counts["rows_matched"] = counts.get("rows_matched", 0) + 1
         if res.media_id not in media_cache:
             media_cache[res.media_id] = db.get(m.Media, res.media_id)
-            ms_cache[res.media_id] = ms.milestone_for(db, res.media_id)
         history = mh.pairs(db, res.media_id, {si.FIELDS[mp.field]["metric"] for mp in write_maps
                                                if "metric" in si.FIELDS[mp.field]} | {"views", "total_interactions"})
         for mp in write_maps:
@@ -364,15 +363,18 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
                 item.reason = "cell contains a formula; never written"
                 continue
             if mp.field in src_svc.METRIC_FIELDS:
+                window = pl.field_window(mp.field, plan_settings)
+                if (res.media_id, window) not in ms_cache:
+                    ms_cache[(res.media_id, window)] = ms.milestone_for(db, res.media_id, window)
                 d = pl.decide_7d(mp.field, headers[mp.column_index], existing, formula, res, first_row_of,
-                                 plan_settings, ms_cache[res.media_id], media_cache[res.media_id], now)
+                                 plan_settings, ms_cache[(res.media_id, window)], media_cache[res.media_id], now)
                 item.proposed_value = d.proposed_value
                 if d.milestone is not None:
                     item.value_captured_at = as_utc(d.milestone.captured_at)
                 if d.decision == pl.SAME:
                     item.outcome, item.reason = UNCHANGED, d.reason
                 elif d.decision == pl.PROPOSE and not source.auto_write_7d:
-                    item.reason = f"{d.reason}; automatic 7-day writing is off for this sheet"
+                    item.reason = f"{d.reason}; automatic writing of milestone values (7/30/90 days) is off for this sheet"
                 elif d.decision == pl.PROPOSE:
                     item.reason = d.reason
                     targets.append(Target(item, _number(d.proposed_value), "7d", True))

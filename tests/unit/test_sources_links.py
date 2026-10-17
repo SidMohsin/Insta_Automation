@@ -188,8 +188,11 @@ def admin(w):
 
 def make_source(w, client="dabur"):
     with w["sf"]() as db:
-        return src_svc.create_source(db, admin(w), w["ids"][client], "SHEETID1234567890abcdef", "Copy",
-                                     "Tracker  Monthly Calendar", w["reader"]).id
+        src = src_svc.create_source(db, admin(w), w["ids"][client], "SHEETID1234567890abcdef", "Copy",
+                                    "Tracker  Monthly Calendar", w["reader"])
+        src.plan_settings = {"window": "7d"}     # these tests cover 7-day sheets
+        db.commit()
+        return src.id
 
 
 def confirm(w, source_id, choices):
@@ -251,6 +254,7 @@ def test_index_incomplete_vs_not_found(world):
     with world["sf"]() as db:
         src = src_svc.create_source(db, admin(world), world["ids"]["noscan"], "OTHERSHEET1234567890ab", "T",
                                     "Tracker  Monthly Calendar", world["reader"])
+        src.plan_settings = {"window": "7d"}
         src_svc.confirm_mapping(db, admin(world), src, STD)
         scan = src_svc.scan_links(db, admin(world), src, world["reader"])
         rows = {r.row_number: r.status for r in src_svc.scan_links_rows(db, scan.id)}
@@ -347,18 +351,28 @@ def test_measurement_age_detection(header, age):
     assert si.detect_age(header) == age
 
 
-def test_one_month_column_never_suggested_or_accepted_for_7_day(world):
-    res = si.inspect_values([["Live Link", "Views (1 month ageing)"], ["https://www.instagram.com/p/X1/", 10]],
-                            [["Live Link", "Views (1 month ageing)"], ["https://www.instagram.com/p/X1/", 10]])
-    c = res["columns"][1]
-    assert c["age"] == "1m" and c["proposed_field"] == "ignore" and "1m measurement age" in c["note"]
-    sid = make_source(world)
+def test_one_month_column_accepted_only_on_30_day_sheets(world):
+    """A "1 month" column may hold the sheet's milestone value only when the sheet is measured
+    at 30 days; on a 7-day sheet it is refused. A "2 months" column never fits."""
+    res = si.inspect_values([["Live Link", "Views (1 month ageing)", "Views (2 months)"],
+                             ["https://www.instagram.com/p/X1/", 10, 5]],
+                            [["Live Link", "Views (1 month ageing)", "Views (2 months)"],
+                             ["https://www.instagram.com/p/X1/", 10, 5]])
+    c, c2 = res["columns"][1], res["columns"][2]
+    assert c["age"] == "1m" and c["proposed_field"] == "views_7d"
+    assert c2["proposed_field"] == "ignore" and "2m measurement age" in c2["note"]
+    sid = make_source(world)                                               # 7-day sheet
     with world["sf"]() as db:
         src = db.get(m.SheetSource, sid)
         src.inspection = res
         db.commit()
         with pytest.raises(src_svc.SourceError, match="1m measurement age"):
             src_svc.confirm_mapping(db, admin(world), src, {0: "live_link", 1: "views_7d"})
+        src.plan_settings = {"window": "30d"}
+        db.commit()
+        assert src_svc.confirm_mapping(db, admin(world), src, {0: "live_link", 1: "views_7d"})
+        with pytest.raises(src_svc.SourceError, match="2m measurement age"):
+            src_svc.confirm_mapping(db, admin(world), src, {0: "live_link", 2: "views_7d"})
 
 
 def test_manual_columns_w_x_y_and_formula_v_are_protected():

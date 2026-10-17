@@ -144,6 +144,7 @@ def world(tmp_path):
         db.commit()
         reader = FakeReader()
         src = src_svc.create_source(db, admin, dabur.id, "SHEETID1234567890abcdef", "Copy", "Tracker", reader)
+        src.plan_settings, src.auto_write_7d = {"window": "7d"}, False   # these tests cover 7-day sheets
         src_svc.confirm_mapping(db, admin, src, {0: "brand", 1: "live_link", 2: "views_7d", 3: "reach_7d",
                                                  4: "engagement_7d", 7: "likes_7d"})
         ids = {"admin": admin.id, "source": src.id, "dabur": dabur.id, "acc": acc.id}

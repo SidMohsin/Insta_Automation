@@ -40,8 +40,10 @@ The app reads your header row and suggests what each column is. Check the sugges
 column is required. Then click **Confirm mapping**.
 - **Views – total so far (latest fetch)** and similar: the newest numbers, updated every sync.
 - **Previous** and **Change**: the value at the sync before and how much it changed since.
-- **Views – first 7 days** and similar: the number at about 7 days after posting. It is filled once
-  and never changed after that.
+- **Views – at 7 or 30 days** and similar (for example Dabur's "7 days ageing" columns): the number
+  when the post is 30 days old (or 7 days, if the sheet is set to that, see step 6). It is filled
+  **once** and never changed after that.
+- **Views – at 90 days** (optional): the number when the post is 3 months old, also filled once.
 - Columns with formulas or numbers you type by hand are never touched.
 
 Missing some of these columns? Type the headers yourself in empty columns (e.g. `Views – total so far`),
@@ -52,6 +54,7 @@ changes nothing else (you then do a dry run and approve again).
 ## 6. Turn on automatic sync and do a test run
 Same page, **Automatic sync** panel: tick **Synchronize automatically** → choose how often (every
 hour, 6 hours, 12 hours or 24 hours) → **Save sync settings**.
+Check **Fill the "7-day" columns with the value at**: 30 days (the usual choice) or 7 days.
 Click **Sync now**. This is a **dry run**: the page refreshes by itself and then shows, row by row,
 what the app *would* write. Nothing is written. Check a few rows against Instagram.
 

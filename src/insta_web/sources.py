@@ -23,6 +23,7 @@ METRIC_FIELDS = {k for k, v in si.FIELDS.items() if v["kind"] == "metric"}   # 7
 LIVE_FIELDS = si.LIVE_FIELDS                                                    # lifetime / change fields
 WRITE_FIELDS = METRIC_FIELDS | LIVE_FIELDS
 REQUIRED_FIELDS = ("live_link",)
+DEFAULT_NEW_WINDOW = "30d"   # new sheets: the "7-day" columns hold the value at 30 days (Dabur practice)
 WRITES_NOT_ALLOWED = ("Writes are not allowed for this sheet. A manager must turn on "
                       "\"Allow writes to this sheet\" on its page first.")
 
@@ -35,13 +36,16 @@ def validate_access(reader) -> dict:
 def create_source(db: Session, user: m.User, client_id: int, spreadsheet_id: str, title: str, tab: str,
                   reader, *, allow_writes: bool = False) -> m.SheetSource:
     """Connect a tab. New sheets are read-only; `allow_writes` exists for tests and scripts
-    (the website never sets it: a manager turns writes on later on the sheet's page)."""
+    (the website never sets it: a manager turns writes on later on the sheet's page).
+    New sheets fill their "7-day" columns with the value at 30 days (changeable per sheet) and
+    write milestone values automatically once writes are allowed and approved."""
     if db.scalar(select(m.SheetSource).where(m.SheetSource.spreadsheet_id == spreadsheet_id,
                                              m.SheetSource.tab_name == tab)):
         raise SourceError("This tab is already connected.")
     src = m.SheetSource(client_id=client_id, spreadsheet_id=spreadsheet_id, spreadsheet_title=title[:300],
                         tab_name=tab, inspection={}, status="unmapped", protected=not allow_writes,
-                        is_test_copy=False, created_by_user_id=user.id)
+                        is_test_copy=False, created_by_user_id=user.id,
+                        plan_settings={"window": DEFAULT_NEW_WINDOW}, auto_write_7d=True)
     db.add(src)
     db.flush()
     inspect_source(db, src, reader)
@@ -96,9 +100,9 @@ def confirm_mapping(db: Session, user: m.User, src: m.SheetSource, choices: dict
         if c.get("protected_reason"):
             raise SourceError(f"Column {c['letter']} ({c['header'].strip()}) is protected: {c['protected_reason']}.")
         age = c.get("age")
-        if f in METRIC_FIELDS and age is not None and age != si.METRIC_AGE:
+        if f in METRIC_FIELDS and not si.age_fits(f, age, (src.plan_settings or {}).get("window") or "7d"):
             raise SourceError(f"Column {c['letter']} states a {age} measurement age and cannot receive "
-                              f"7-day values ({si.FIELDS[f]['label']}).")
+                              f"{si.FIELDS[f]['label']} values.")
     for old in db.scalars(select(m.ColumnMapping).where(m.ColumnMapping.source_id == src.id)):
         db.delete(old)
     db.flush()

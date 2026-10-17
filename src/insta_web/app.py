@@ -865,6 +865,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                       approval_blockers=ss.approval_blockers(source), intervals=ss.INTERVALS,
                       lifetime_policies=ss.LIFETIME_POLICIES, live_fields=src_svc.LIVE_FIELDS,
                       seven_day_fields=src_svc.METRIC_FIELDS, addable=ss.addable_fields(db, source),
+                      sheet_windows=pl.sheet_windows(), window_labels=ms.WINDOW_LABELS,
+                      ninety_day_fields=si.NINETY_DAY_FIELDS,
                       add_blockers=ss.add_blockers(settings, source))
 
     @app.post("/sources/{source_id}/inspect", dependencies=[Depends(check_csrf)])
@@ -919,13 +921,19 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     @app.post("/sources/{source_id}/sync-settings", dependencies=[Depends(check_csrf)])
     def sync_settings(request: Request, source_id: int, sync_enabled: str = Form(""),
                       sync_interval_minutes: int = Form(ss.DEFAULT_INTERVAL), lifetime_policy: str = Form("refresh"),
-                      auto_write_7d: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
+                      auto_write_7d: str = Form(""), value_window: str = Form(""),
+                      user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
         if sync_interval_minutes not in ss.INTERVALS or lifetime_policy not in ss.LIFETIME_POLICIES:
             flash(request, "error", "Choose a valid interval and lifetime policy.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        current_window = pl.effective_settings(source)["window"]
+        if value_window and value_window not in pl.sheet_windows():
+            flash(request, "error", "Choose a valid measurement age (7 or 30 days).")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
         old = {"enabled": source.sync_enabled, "interval": source.sync_interval_minutes,
-               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d}
+               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d,
+               "window": current_window}
         enable = bool(sync_enabled)
         if enable and not source.sync_enabled:
             source.next_sync_at = utcnow()          # due at the next worker cycle
@@ -933,13 +941,21 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             source.next_sync_at = as_utc(source.last_sync_at) + timedelta(minutes=sync_interval_minutes)
         source.sync_enabled, source.sync_interval_minutes = enable, sync_interval_minutes
         source.lifetime_policy, source.auto_write_7d = lifetime_policy, bool(auto_write_7d)
+        window_changed = bool(value_window) and value_window != current_window
+        if window_changed:
+            source.plan_settings = {**(source.plan_settings or {}), "window": value_window}
         source.sync_settings_updated_at, source.sync_settings_updated_by_user_id = utcnow(), user.id
         db.commit()
         new = {"enabled": source.sync_enabled, "interval": source.sync_interval_minutes,
-               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d}
+               "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d,
+               "window": pl.effective_settings(source)["window"]}
         audit.record(db, "sheet.sync_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
                      client_id=source.client_id, details={"from": str(old), "to": str(new)})
-        flash(request, "ok", "Automatic sync settings saved.")
+        # Different numbers would go into the same columns: a manager must look at a dry run again.
+        revoked = window_changed and _revoke_writes(db, source, user, "measurement age changed")
+        flash(request, "ok", "Automatic sync settings saved."
+              + (" The measurement age changed, so write approval was withdrawn: run a dry run and ask a "
+                 "manager to approve again." if revoked else ""))
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/sync-now", dependencies=[Depends(check_csrf)])
@@ -1088,7 +1104,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         if reach_metric not in pl.REACH_OPTIONS or engagement_metric not in pl.ENGAGEMENT_OPTIONS:
             flash(request, "error", "Unknown metric definition.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
-        source.plan_settings = {"reach_metric": reach_metric, "engagement_metric": engagement_metric,
+        source.plan_settings = {**(source.plan_settings or {}),     # keeps the sheet's measurement age
+                                "reach_metric": reach_metric, "engagement_metric": engagement_metric,
                                 "include_late": bool(include_late), "allow_ageless_columns": bool(allow_ageless_columns)}
         db.commit()
         audit.record(db, "source.plan_settings", actor=user, entity_type="sheet_source", entity_id=source.id,

@@ -57,7 +57,7 @@ connected Instagram posts are updated; posts are never added to the sheet. Lifet
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
 <div class="section-head" style="margin-bottom:8px"><h3 class="section-title" style="font-size:13.5px">Add missing columns</h3>
 <span class="meta">Adds headers in empty columns after your last used column and maps them. No existing cell is changed.</span></div>
-<div class="form-row" style="gap:6px 18px">{% for f in addable %}<label class="check"><input type="checkbox" name="add_{{ f }}" value="1" checked><span>{{ fields[f].label }}</span></label>{% endfor %}</div>
+<div class="form-row" style="gap:6px 18px">{% for f in addable %}<label class="check"><input type="checkbox" name="add_{{ f }}" value="1" {% if f not in ninety_day_fields %}checked{% endif %}><span>{{ fields[f].label }}</span></label>{% endfor %}</div>
 <div class="form-row" style="margin-top:12px;align-items:center"><button class="btn secondary" {% if add_blockers or source.status != 'mapped' %}disabled{% endif %}>Add columns</button>
 {% if add_blockers %}<span class="small muted">{{ add_blockers | join(' ') }}</span>{% endif %}</div>
 </form>
@@ -71,8 +71,10 @@ connected Instagram posts are updated; posts are never added to the sheet. Lifet
   <label class="check" style="align-self:center"><input type="checkbox" name="sync_enabled" value="1" {% if source.sync_enabled %}checked{% endif %}><span>Synchronize automatically</span></label>
   <div class="field"><label>Interval</label><select name="sync_interval_minutes">{% for k, v in intervals.items() %}<option value="{{ k }}" {% if k == source.sync_interval_minutes %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
   <div class="field"><label>Lifetime/change columns</label><select name="lifetime_policy">{% for k, v in lifetime_policies.items() %}<option value="{{ k }}" {% if k == source.lifetime_policy %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
-  <label class="check" style="align-self:center"><input type="checkbox" name="auto_write_7d" value="1" {% if source.auto_write_7d %}checked{% endif %}><span>Write 7-day values automatically (blank cells only)</span></label>
+  <div class="field"><label>Fill the "7-day" columns with the value at</label><select name="value_window">{% for w in sheet_windows %}<option value="{{ w }}" {% if w == plan_settings.window %}selected{% endif %}>{{ window_labels[w] }}</option>{% endfor %}</select></div>
+  <label class="check" style="align-self:center"><input type="checkbox" name="auto_write_7d" value="1" {% if source.auto_write_7d %}checked{% endif %}><span>Write milestone values automatically (once, blank cells only)</span></label>
 </div>
+<p class="small muted" style="margin:10px 0 0">Milestone columns are filled <strong>once</strong>, when the post reaches that age, and never changed afterwards. Optional 90-day columns are filled at 90 days. Changing the age withdraws write approval.</p>
 <div style="margin-top:14px"><button class="btn secondary">Save sync settings</button></div>
 </form>
 <hr class="divider">

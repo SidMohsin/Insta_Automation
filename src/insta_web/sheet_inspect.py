@@ -41,16 +41,27 @@ FIELDS = {
     "publish_date": {"label": "Publish / upload date", "kind": "source",
                      "synonyms": ["uploaded date", "date of uploading", "upload date", "publish date",
                                   "posted on", "post date", "live date"]},
-    "views_7d": {"label": "Views – first 7 days", "kind": "metric", "metric": "views",
+    "views_7d": {"label": "Views – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "views",
                  "synonyms": ["views achieved", "views (7 days ageing)", "views 7 days", "views"]},
-    "reach_7d": {"label": "Reach / viewers – first 7 days", "kind": "metric", "metric": "reach",
+    "reach_7d": {"label": "Reach / viewers – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "reach",
                  "synonyms": ["viewers (7 days ageing)", "viewers", "reach", "accounts reached"]},
-    "engagement_7d": {"label": "Engagement – first 7 days", "kind": "metric", "metric": "total_interactions",
+    "engagement_7d": {"label": "Engagement – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "total_interactions",
                       "synonyms": ["engagement (7 days ageing)", "engagement", "total interactions", "interactions"]},
-    "likes_7d": {"label": "Likes – first 7 days", "kind": "metric", "metric": "likes", "synonyms": ["likes"]},
-    "comments_7d": {"label": "Comments – first 7 days", "kind": "metric", "metric": "comments", "synonyms": ["comments"]},
-    "shares_7d": {"label": "Shares – first 7 days", "kind": "metric", "metric": "shares", "synonyms": ["shares"]},
-    "saves_7d": {"label": "Saves – first 7 days", "kind": "metric", "metric": "saved", "synonyms": ["saves", "saved"]},
+    "likes_7d": {"label": "Likes – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "likes", "synonyms": ["likes"]},
+    "comments_7d": {"label": "Comments – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "comments", "synonyms": ["comments"]},
+    "shares_7d": {"label": "Shares – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "shares", "synonyms": ["shares"]},
+    "saves_7d": {"label": "Saves – at 7 or 30 days (sheet setting)", "kind": "metric", "metric": "saved", "synonyms": ["saves", "saved"]},
+    # ---- Optional one-time value at 90 days (written once, blank cells only, like the fields above).
+    "views_90d": {"label": "Views – at 90 days", "kind": "metric", "metric": "views", "window": "90d",
+                  "synonyms": ["views – at 90 days", "views at 90 days", "views (90 days)", "views 90 days",
+                               "views (3 months)", "views 3 months"]},
+    "reach_90d": {"label": "Reach / viewers – at 90 days", "kind": "metric", "metric": "reach", "window": "90d",
+                  "synonyms": ["reach / viewers – at 90 days", "reach at 90 days", "viewers (90 days)",
+                               "reach (90 days)", "viewers 3 months", "reach 3 months", "viewers (3 months)"]},
+    "engagement_90d": {"label": "Engagement – at 90 days", "kind": "metric", "metric": "total_interactions",
+                       "window": "90d",
+                       "synonyms": ["engagement – at 90 days", "engagement at 90 days", "engagement (90 days)",
+                                    "engagement 90 days", "engagement (3 months)", "engagement 3 months"]},
     # ---- Lifetime (cumulative total at the latest capture), refreshed by the automatic sync.
     "lifetime_views": {"label": "Views – total so far (latest fetch)", "kind": "lifetime", "metric": "views",
                        "synonyms": ["lifetime views (latest)", "lifetime views", "total views", "views (lifetime)",
@@ -99,6 +110,9 @@ FIELDS = {
 IGNORE = "ignore"
 # Header text written by "Add missing columns" (each proposes its field with confidence 1.0).
 STANDARD_HEADERS = {
+    "views_90d": "Views – at 90 days",
+    "reach_90d": "Reach / viewers – at 90 days",
+    "engagement_90d": "Engagement – at 90 days",
     "lifetime_views": "Lifetime Views (latest)",
     "lifetime_reach": "Lifetime Reach (latest, estimated)",
     "lifetime_interactions": "Lifetime Interactions (latest)",
@@ -110,6 +124,7 @@ STANDARD_HEADERS = {
 # Field kinds refreshed by the automatic sync (each sync, per the sheet's lifetime policy).
 LIVE_KINDS = ("lifetime", "previous", "change", "captured_at", "previous_captured_at")
 LIVE_FIELDS = {k for k, v in FIELDS.items() if v["kind"] in LIVE_KINDS}
+NINETY_DAY_FIELDS = {k for k, v in FIELDS.items() if v.get("window") == "90d"}   # optional, unticked by default
 
 
 def normalize_header(text) -> str:
@@ -172,7 +187,28 @@ def propose_field(header: str) -> tuple[str, float]:
     return (best, round(conf, 2)) if conf >= 0.5 else (IGNORE, 0.0)
 
 
-METRIC_AGE = "7d"  # every metric field in FIELDS is a 7-day (milestone) value
+METRIC_AGE = "7d"  # the age the per-sheet window was originally named after (kept for reference)
+# Header ages a milestone column may state. The "first" columns hold the value at 7 or 30 days
+# (per-sheet setting; Dabur's "(7 days ageing)" columns hold 30-day values by agreement).
+FIRST_WINDOW_AGES = {"7d", "30d", "1m"}
+NINETY_DAY_AGES = {"90d", "3m"}
+# The same metric at the other window (switch a proposal to the field whose window the header states).
+_TWINS = {"views_7d": "views_90d", "reach_7d": "reach_90d", "engagement_7d": "engagement_90d"}
+_TWINS.update({v: k for k, v in list(_TWINS.items())})
+
+
+def age_fits(field: str, age: str | None, window: str | None = None) -> bool:
+    """Does a header stating `age` fit milestone field `field` on a sheet measured at `window`?
+    None window = any sheet (used for suggestions only). A "7 days" header always fits the
+    sheet's columns (Dabur keeps 30-day values under "7 days ageing" headers); "30 days" /
+    "1 month" headers fit only sheets measured at 30 days. No stated age is handled separately."""
+    if age is None:
+        return True
+    if FIELDS[field].get("window") == "90d":
+        return age in NINETY_DAY_AGES
+    if window is None:
+        return age in FIRST_WINDOW_AGES
+    return age in (FIRST_WINDOW_AGES if window == "30d" else {"7d"})
 
 _AGE_PATTERNS = [
     (re.compile(r"\b(7|seven)\s*-?\s*days?\b"), "7d"),
@@ -267,14 +303,20 @@ def inspect_values(values: list[list], formulas: list[list]) -> dict:
             info.note = (f"Header states a {info.age} measurement age; a lifetime/change field cannot be "
                          f"mapped here.")
             field_, conf = IGNORE, 0.0
-        elif field_ in FIELDS and FIELDS[field_]["kind"] == "metric" and info.age != METRIC_AGE:
-            label = FIELDS[field_]["label"]
-            if info.age is None:
-                info.note = (f"Looks like '{label}' but the header states no measurement age; choose a "
-                             f"7-day field only if this column really holds values at 7 days.")
+        elif field_ in FIELDS and FIELDS[field_]["kind"] == "metric" and not (
+                info.age is not None and age_fits(field_, info.age)):
+            twin = _TWINS.get(field_)
+            if info.age is not None and twin and age_fits(twin, info.age):
+                field_ = twin                                   # e.g. "Views (3 months)" -> 90-day field
             else:
-                info.note = (f"Header states a {info.age} measurement age; it cannot receive 7-day values.")
-            field_, conf = IGNORE, 0.0
+                label = FIELDS[field_]["label"]
+                if info.age is None:
+                    info.note = (f"Looks like '{label}' but the header states no measurement age; choose this "
+                                 f"field only if the column really holds values at that age.")
+                else:
+                    info.note = (f"Header states a {info.age} measurement age; it cannot receive "
+                                 f"'{label}' values.")
+                field_, conf = IGNORE, 0.0
         info.proposed_field, info.confidence = field_, conf
         cols.append(info)
     # The same field proposed for several columns is ambiguous: keep the best, demote the rest.
