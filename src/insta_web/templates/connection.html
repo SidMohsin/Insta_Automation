@@ -32,7 +32,7 @@ Reconnect and approve every requested permission. <a href="{{ '/connect/instagra
 <td><strong>@{{ d.ig_username }}</strong><span class="sub mono">{{ d.ig_user_id }}</span>{% if ex and can_view(ex.client_id) %}<span class="pill active" style="margin-top:4px">already connected</span>{% endif %}</td>
 <td>{{ d.page_name }}</td>
 <td><select name="brand_{{ d.id }}"><option value="">Choose...</option>
-{% for c in clients %}<optgroup label="{{ c.name }}">{% for b in c.brands %}<option value="{{ b.id }}" {% if ex and ex.brand_id == b.id %}selected{% endif %}>{{ c.name }} / {{ b.name }}</option>{% endfor %}</optgroup>{% endfor %}
+{% for c in clients %}<optgroup label="{{ c.name }}">{% for b in c.brands %}<option value="{{ b.id }}" {% if ex and ex.brand_id == b.id %}selected{% endif %}>{{ c.name if b.name == c.name else c.name ~ ' / ' ~ b.name }}</option>{% else %}<option value="" disabled>{{ c.name }}: add a brand on the Clients page first</option>{% endfor %}</optgroup>{% endfor %}
 </select></td>
 <td><select name="assignee_{{ d.id }}"><option value="">Unassigned</option>
 {% for c in clients %}<optgroup label="{{ c.name }}">{% for u in assignees[c.id] %}<option value="{{ u.id }}" {% if ex and ex.assigned_user_id == u.id %}selected{% endif %}>{{ u.email }}</option>{% endfor %}</optgroup>{% endfor %}

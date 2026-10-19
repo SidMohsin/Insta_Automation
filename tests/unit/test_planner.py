@@ -303,7 +303,7 @@ def test_preview_page_shows_provisional_settings_and_is_access_controlled(world)
     c = TestClient(world["app"])
     csrf = login(c, "admin@x.com", "ADMIN")
     sid = world["ids"]["source"]
-    assert "provisional" in c.get(f"/sources/{sid}").text
+    assert "provisional" in c.get(f"/sources/{sid}/advanced").text
     r = c.post(f"/sources/{sid}/plan", data={"csrf_token": csrf}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/plans/")
     page = c.get(r.headers["location"]).text

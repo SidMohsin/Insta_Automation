@@ -14,6 +14,30 @@
   {% if has_clients %}<div class="actions"><a class="btn accent" href="/connect">{{ icon('link') }}Connect Instagram</a></div>{% endif %}
 </div>
 
+{% if not (checklist | selectattr('0') | list | length == checklist | length) %}
+<section class="section">
+<div class="panel"><div class="panel-body">
+<h2 class="section-title" style="margin-bottom:10px">Getting started</h2>
+<ol class="steps" style="gap:8px">{% for done, text, link in checklist %}
+<li class="step {{ 'done' if done else '' }}" style="padding:10px 14px;align-items:center"><div class="step-num">{% if done %}{{ icon('check') }}{% else %}{{ loop.index }}{% endif %}</div>
+<div>{% if link and not done %}<a href="{{ link }}"><strong>{{ text }}</strong></a>{% else %}<span {% if done %}class="muted"{% endif %}>{{ text }}</span>{% endif %}</div></li>{% endfor %}
+</ol></div></div>
+</section>
+{% endif %}
+
+{% if sheets %}
+<section class="section">
+<div class="section-head"><h2 class="section-title">Your sheets</h2><span class="meta">Paste new post links into these sheets; the numbers are filled in for you.</span></div>
+<div class="table-wrap"><table>
+<thead><tr><th>Sheet</th><th>Client</th><th>Status</th></tr></thead>
+<tbody>{% for s in sheets %}{% set st = sheet_states[s.id] %}<tr>
+<td><a href="/sources/{{ s.id }}"><strong>{{ s.spreadsheet_title or s.spreadsheet_id }}</strong></a></td>
+<td>{{ s.client.name }}</td>
+<td><span class="pill {{ {'ok': 'active', 'warn': 'warn', 'error': 'error', 'info': 'info'}[st.tone] }}">{{ st.title }}</span></td>
+</tr>{% endfor %}</tbody></table></div>
+</section>
+{% endif %}
+
 {% if rows %}
 <div class="stats">
   <div class="stat"><div class="label">Accounts</div><div class="value">{{ rows | length }}</div><div class="hint">visible to you</div></div>

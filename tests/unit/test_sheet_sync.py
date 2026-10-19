@@ -394,7 +394,7 @@ def test_header_change_blocks_and_requires_remapping(world):
 def test_approval_rules(world):
     with world["sf"]() as db:
         src = db.get(m.SheetSource, world["ids"]["src"])
-        assert any("dry run" in b for b in ss.approval_blockers(src, NOW))
+        assert any("Run a test" in b for b in ss.approval_blockers(src, NOW))
     sync(world)
     with world["sf"]() as db:
         src = db.get(m.SheetSource, world["ids"]["src"])
@@ -541,7 +541,7 @@ def web(world, email, role, member_of=None):
 def test_web_settings_sync_now_approval_and_audit(world):
     c, csrf = web(world, "admin@x.com", "ADMIN")
     sid = world["ids"]["src"]
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "Automatic sync" in page and "Runs are dry runs" in page and "SHEETS_WRITE_ENABLED is off" in page
     r = c.post(f"/sources/{sid}/approve-writes", data={"csrf_token": csrf})
     assert "cannot be approved yet" in r.text                            # no dry run yet
@@ -571,22 +571,22 @@ def test_worker_sets_up_own_client_sheet_but_never_another_clients(world):
     only a manager/admin approves writes; everything of another client stays invisible (404)."""
     c, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
     sid = world["ids"]["src"]
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "Sync now" in page and "Save sync settings" in page and "ask a manager or admin to review it" in page
     assert "Approve writes for this sheet</button>" not in page
     r = c.post(f"/sources/{sid}/sync-settings", data={"csrf_token": csrf, "sync_enabled": "1",
                                                       "sync_interval_minutes": "360", "lifetime_policy": "refresh"})
     assert "settings saved" in r.text
     r = c.post(f"/sources/{sid}/sync-now", data={"csrf_token": csrf})
-    assert r.status_code == 200 and "Dry run" in r.text
-    run_id = int(re.search(r"Dry run #(\d+)", r.text).group(1))
+    assert r.status_code == 200 and "Test run" in r.text
+    run_id = int(re.search(r"Test run #(\d+)", r.text).group(1))
     assert c.post(f"/sources/{sid}/approve-writes", data={"csrf_token": csrf}).status_code == 404
     mgr, mcsrf = web(world, "mgr@x.com", "STUDIO_MANAGER", member_of="ca")
     assert "Writes approved" in mgr.post(f"/sources/{sid}/approve-writes", data={"csrf_token": mcsrf}).text
     with world["sf"]() as db:
         a = db.scalar(select(m.AuditLog).where(m.AuditLog.action == "sheet.write_approved"))
         assert a.actor_user_id == db.scalar(select(m.User.id).where(m.User.email == "mgr@x.com"))
-    assert "This sheet is back in dry-run mode" in c.post(f"/sources/{sid}/revoke-writes",
+    assert "Filling is paused" in c.post(f"/sources/{sid}/revoke-writes",
                                                           data={"csrf_token": csrf}).text   # anyone may stop writes
     other = world["ids"]["other"]
     for path in (f"/sources/{other}/sync-now", f"/sources/{other}/sync-settings", f"/sources/{other}/approve-writes",
@@ -752,7 +752,9 @@ def test_connected_sheets_are_read_only_even_if_old_test_copy_field_is_posted(wo
     r = c.post("/sources", data={"csrf_token": csrf, "client_id": world["ids"]["ca"], "title": "Shared",
                                  "spreadsheet_id": f"https://docs.google.com/spreadsheets/d/{SID}/edit",
                                  "tab": "Second tab", "is_test_copy": "1"})
-    assert r.status_code == 200 and "read-only (never written)" in r.text
+    assert r.status_code == 200 and "Step 1: check the columns" in r.text          # simple page, step 1
+    sid2 = int(re.search(r'action="/sources/(\d+)/use-suggested"', r.text).group(1))
+    assert "read-only (never written)" in c.get(f"/sources/{sid2}/advanced").text
     with world["sf"]() as db:
         src = db.scalar(select(m.SheetSource).where(m.SheetSource.tab_name == "Second tab"))
         assert src.protected and not src.writes_allowed
@@ -767,7 +769,7 @@ def test_only_managers_allow_writes_and_turning_off_withdraws_approval(world):
         db.get(m.SheetSource, sid).protected = True                      # start read-only
         db.commit()
     cr, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
-    page = cr.get(f"/sources/{sid}").text
+    page = cr.get(f"/sources/{sid}/advanced").text
     assert "Allow writes to this sheet" in page and "Ask a manager" in page and 'name="allow"' not in page
     assert cr.post(f"/sources/{sid}/allow-writes", data={"csrf_token": csrf, "allow": "1"}).status_code == 404
     mgr, mcsrf = web(world, "mgr@x.com", "STUDIO_MANAGER", member_of="ca")
@@ -1036,7 +1038,7 @@ def test_planning_settings_are_manager_only_and_a_change_withdraws_approval(worl
     sid = world["ids"]["src"]
     approved_sheet(world)
     cr, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
-    assert "Only a manager or admin can change these settings" in cr.get(f"/sources/{sid}").text
+    assert "Only a manager or admin can change these settings" in cr.get(f"/sources/{sid}/advanced").text
     r = cr.post(f"/sources/{sid}/plan-settings", data={"csrf_token": csrf, **PLAN_FORM,
                                                        "engagement_metric": "sum_basic"})
     assert r.status_code == 404 and approval_state(world)[:2] == ("write", True)   # direct request refused
@@ -1089,7 +1091,7 @@ def test_unavailable_saved_window_blocks_everything_and_is_kept(world, saved):
         assert ss.run_items(db, run.id) == []                                    # not even planned
     assert world["book"].writes == [] and world["book"].reads == reads_before   # sheet not even read
     c, csrf = web(world, "admin@x.com", "ADMIN")
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "Synchronization is blocked" in page and "(not available here)" in page
     form = {"csrf_token": csrf, "sync_interval_minutes": "360", "lifetime_policy": "refresh", "value_window": saved}
     c.post(f"/sources/{sid}/sync-settings", data=form)                           # unrelated save: age untouched

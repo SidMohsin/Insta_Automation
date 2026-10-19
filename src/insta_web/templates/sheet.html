@@ -1,0 +1,124 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}{{ source.spreadsheet_title or source.tab_name }} · Sheets · Instagram Reporting{% endblock %}
+{% block crumbs %}<a href="/sources">Sheets</a><span class="sep">/</span><span class="here">{{ source.spreadsheet_title or source.spreadsheet_id }}</span>{% endblock %}
+{% block content %}
+{%- macro cols(items) -%}{% for c in items %}<span class="letter">{{ c.letter }}</span>{{ c.header }}{% if not loop.last %}, {% endif %}{% endfor %}{%- endmacro -%}
+{% set st = state.steps %}
+<div class="page-head">
+  <div class="titles">
+    <div class="eyebrow">Client: {{ source.client.name }}</div>
+    <h1 class="page-title">{{ source.spreadsheet_title or source.spreadsheet_id }}</h1>
+    <p class="page-sub">Tab <strong>{{ source.tab_name }}</strong> &middot;
+      <a href="https://docs.google.com/spreadsheets/d/{{ source.spreadsheet_id }}/edit" target="_blank" rel="noopener">Open in Google Sheets {{ icon('external') }}</a></p>
+  </div>
+  <div class="actions"><a class="btn secondary" href="/sources/{{ source.id }}/advanced">Advanced</a></div>
+</div>
+
+<div class="callout {{ {'ok': 'ok', 'warn': 'warn', 'error': 'error', 'info': 'info'}[state.tone] }}">{{ icon('check' if state.key == 'on' else ('alert' if state.tone == 'error' else 'info')) }}
+<div><strong>{{ state.title }}</strong><br>{{ state.detail }}
+{% if state.key in ('on', 'server_off') %}<br><span class="small">{% if source.next_sync_at %}Next update around {{ source.next_sync_at | local(tz) }}.{% endif %}
+{% if source.last_sync_at %} Last update {{ source.last_sync_at | local(tz) }}{% if last_sync %}: <a href="/sheet-syncs/{{ last_sync.id }}">see what changed</a>{% endif %}.{% endif %}</span>{% endif %}
+</div></div>
+
+<ol class="steps">
+{# ---------------------------------------------------------------- 1. columns #}
+<li class="step {{ 'done' if st.columns else 'current' }}">
+  <div class="step-num">{% if st.columns %}{{ icon('check') }}{% else %}1{% endif %}</div>
+  <div>
+    <h3>Columns</h3>
+    {% if not summary.has_link %}
+      <p>The app couldn't find a column with post links. Use <a href="/sources/{{ source.id }}/advanced">Change columns</a> to choose it.</p>
+    {% else %}
+      <p>{% if suggested %}This is what the app found in your sheet. If it looks right, click <strong>Use these columns</strong>.{% else %}What the app reads and fills in this sheet:{% endif %}</p>
+      <div class="colmap">
+        <div><span class="what">Reads post links from</span><span class="cols">{{ cols(summary.link) }}</span></div>
+        {% if summary.milestone %}<div><span class="what">Fills once, when a post is {{ summary.window_label }} old</span><span class="cols">{{ cols(summary.milestone) }}</span></div>{% endif %}
+        {% if summary.ninety %}<div><span class="what">Fills once, when a post is 90 days old</span><span class="cols">{{ cols(summary.ninety) }}</span></div>{% endif %}
+        {% if summary.live %}<div><span class="what">Keeps up to date with the latest numbers</span><span class="cols">{{ cols(summary.live) }}</span></div>{% endif %}
+        <div><span class="what">Never changes</span><span class="cols muted">every other column{% if summary.protected %} (including {{ summary.protected | map(attribute='letter') | join(', ') }}){% endif %}</span></div>
+      </div>
+    {% endif %}
+    <div class="actions-row">
+      {% if suggested and summary.has_link %}<form method="post" action="/sources/{{ source.id }}/use-suggested" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn">{{ icon('check') }}Use these columns</button></form>{% endif %}
+      <a href="/sources/{{ source.id }}/advanced">Change columns</a>
+    </div>
+  </div>
+</li>
+
+{# ---------------------------------------------------------------- 2. settings #}
+<li class="step {{ 'done' if st.columns and source.sync_enabled else ('current' if st.columns else '') }}">
+  <div class="step-num">{% if st.columns and source.sync_enabled %}{{ icon('check') }}{% else %}2{% endif %}</div>
+  <div>
+    <h3>When to fill</h3>
+    {% if st.columns %}
+    <form method="post" action="/sources/{{ source.id }}/sync-settings">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="sync_enabled" value="1">
+      <input type="hidden" name="lifetime_policy" value="{{ source.lifetime_policy }}">
+      <input type="hidden" name="auto_write_7d" value="1">
+      <div class="form-row" style="gap:12px 24px;align-items:flex-end">
+        {% if summary.milestone %}<div class="field"><label>Fill the "7 days" columns with the value at</label>
+          <select name="value_window">{% if plan_settings.window not in sheet_windows %}<option value="{{ plan_settings.window }}" selected>{{ window_labels.get(plan_settings.window, plan_settings.window) }} (not available here)</option>{% endif %}{% for w in sheet_windows %}<option value="{{ w }}" {% if w == plan_settings.window %}selected{% endif %}>{{ window_labels[w] }}</option>{% endfor %}</select></div>
+        {% else %}<input type="hidden" name="value_window" value="{{ plan_settings.window }}">{% endif %}
+        <div class="field"><label>Check for new links and numbers</label>
+          <select name="sync_interval_minutes">{% for k, v in intervals.items() %}<option value="{{ k }}" {% if k == source.sync_interval_minutes %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+        <button class="btn secondary">Save</button>
+      </div>
+    </form>
+    {% if summary.milestone %}<p class="small muted" style="margin-top:8px">The value "at {{ summary.window_label }}" is taken once, when the post is {{ summary.window_label }} old, and never changed afterwards.</p>{% endif %}
+    {% else %}<p class="muted">Available after step 1.</p>{% endif %}
+  </div>
+</li>
+
+{# ---------------------------------------------------------------- 3. test #}
+<li class="step {{ 'done' if st.test else ('current' if state.key == 'test' else '') }}">
+  <div class="step-num">{% if st.test %}{{ icon('check') }}{% else %}3{% endif %}</div>
+  <div>
+    <h3>Test run</h3>
+    <p>Shows exactly what would be filled, row by row. <strong>Nothing is written to the sheet.</strong></p>
+    {% if last_sync %}<p class="small">Last run {{ last_sync.started_at | local(tz) }}: {{ last_sync.counts.get('link_rows', 0) }} link(s) found,
+      {{ last_sync.counts.get('rows_matched', 0) }} recognised{% if last_sync.counts.get('rows_unmatched') %}, <strong>{{ last_sync.counts.get('rows_unmatched') }} not recognised</strong>{% endif %},
+      {% if last_sync.mode == 'dry_run' %}{{ last_sync.counts.get('would_write', 0) }} cell(s) would be filled{% else %}{{ last_sync.counts.get('verified', 0) }} cell(s) filled{% endif %}.
+      <a href="/sheet-syncs/{{ last_sync.id }}">See details</a></p>{% endif %}
+    <div class="actions-row">
+      <form method="post" action="/sources/{{ source.id }}/sync-now" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn {{ '' if state.key == 'test' else 'secondary' }}" {% if not st.columns or state.key == 'blocked' %}disabled{% endif %}>{{ icon('play') }}{{ 'Run a test' if state.key not in ('on',) else 'Update now' }}</button></form>
+    </div>
+  </div>
+</li>
+
+{# ---------------------------------------------------------------- 4. approval #}
+<li class="step {{ 'done' if st.approval else ('current' if state.key == 'approval' else '') }}">
+  <div class="step-num">{% if st.approval %}{{ icon('check') }}{% else %}4{% endif %}</div>
+  <div>
+    <h3>Turn on filling</h3>
+    {% if st.approval %}
+      <p>Approved {% if source.write_approved_at %}{{ source.write_approved_at | local(tz) }}{% endif %}. The app fills new links on schedule.</p>
+      <div class="actions-row">
+        <form method="post" action="/sources/{{ source.id }}/revoke-writes" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary sm">Pause filling</button></form>
+        {% if can_approve %}<form method="post" action="/sources/{{ source.id }}/allow-writes" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="allow" value="0"><button class="btn link small">Stop and make read-only</button></form>{% endif %}
+      </div>
+    {% elif can_approve %}
+      <p>Check the test run, then turn on filling. The app writes only into the columns listed in step 1.</p>
+      <div class="actions-row">
+        <form method="post" action="/sources/{{ source.id }}/start-filling" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <button class="btn accent" {% if to_approve %}disabled{% endif %}>{{ icon('check') }}Approve and turn on filling</button></form>
+        {% if to_approve %}<span class="small muted">{{ to_approve | join(' ') }}</span>{% endif %}
+      </div>
+    {% else %}
+      <p>A manager or admin checks the test run and turns on filling. Send them this page's link.</p>
+    {% endif %}
+  </div>
+</li>
+</ol>
+
+<section class="section">
+<details><summary class="small">Sheet not found, or links not recognised?</summary>
+<div class="note" style="margin-top:8px">
+<ul style="margin:0;padding-left:18px">
+<li>The sheet must be shared (as <strong>Editor</strong>) with {% if service_account_email %}<code>{{ service_account_email }}</code>{% else %}the app's Google account{% endif %}.</li>
+<li>A link is recognised when the post belongs to an Instagram account connected to <strong>{{ source.client.name }}</strong>. New posts are found automatically at the next update.</li>
+<li>Renaming or moving a header pauses the sheet until the columns are checked again (step 1).</li>
+</ul></div></details>
+</section>
+{% endblock %}

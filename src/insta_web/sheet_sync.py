@@ -77,9 +77,9 @@ def write_blockers(settings, source: m.SheetSource) -> list[str]:
     if not settings.sheets_write_enabled:
         out.append("Sheet writes are disabled on this server (SHEETS_WRITE_ENABLED is off).")
     if source.sync_mode != "write":
-        out.append("This sheet is in dry-run mode: writes have not been approved.")
+        out.append("This sheet's writes have not been approved yet, so runs are test runs (nothing is written).")
     elif source.write_approved_fingerprint != source.header_fingerprint:
-        out.append("Writes were approved for a different header layout; run a dry run and approve again.")
+        out.append("Writes were approved for a different header layout; run a test and approve again.")
     if not source.writes_allowed:
         out.append(src_svc.WRITES_NOT_ALLOWED)
     if source.status != "mapped":
@@ -99,9 +99,9 @@ def approval_blockers(source: m.SheetSource, now=None) -> list[str]:
     if not source.writes_allowed:
         out.append(src_svc.WRITES_NOT_ALLOWED)
     if source.last_dry_run_at is None or as_utc(source.last_dry_run_at) < now - DRY_RUN_VALID_FOR:
-        out.append("Run a successful dry run first (at most 7 days old) and review it.")
+        out.append("Run a test first (at most 7 days old) and check it.")
     elif source.last_dry_run_fingerprint != source.header_fingerprint:
-        out.append("The last dry run used a different header layout; run a new dry run.")
+        out.append("The last test used a different header layout; run a new test.")
     problem = pl.window_problem(source)
     if problem:
         out.append(problem)

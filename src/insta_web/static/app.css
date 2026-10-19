@@ -308,3 +308,23 @@ details[open] summary { margin-bottom: 8px; }
   .topbar .right .who-inline { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---- simple sheet page: numbered setup steps ---- */
+.steps { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.step { display: grid; grid-template-columns: 34px 1fr; gap: 14px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+.step.current { border-color: var(--olive-line); box-shadow: 0 0 0 3px var(--olive-soft); }
+.step-num { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600;
+  font-size: 13.5px; background: var(--paper-2); color: var(--muted); border: 1px solid var(--line-2); }
+.step.done .step-num { background: var(--olive); color: #fff; border-color: var(--olive); }
+.step.current .step-num { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.step h3 { font-size: 15px; font-weight: 600; margin: 4px 0 6px; }
+.step p { margin: 0 0 8px; color: var(--ink-2); }
+.step .actions-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+.colmap { display: grid; gap: 6px; margin: 6px 0 4px; }
+.colmap div { display: flex; gap: 10px; align-items: baseline; }
+.colmap .what { min-width: 230px; color: var(--muted); font-size: 13px; }
+.colmap .cols { font-weight: 500; }
+.letter { display: inline-block; min-width: 22px; padding: 1px 6px; margin-right: 4px; border-radius: 4px; text-align: center;
+  font-family: var(--mono); font-size: 12px; background: var(--paper-2); border: 1px solid var(--line); color: var(--ink); }
+@media (max-width: 720px) { .colmap div { flex-direction: column; gap: 2px; } .colmap .what { min-width: 0; } }

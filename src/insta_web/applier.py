@@ -56,7 +56,7 @@ def blockers(settings, source: m.SheetSource, plan: m.WritePlan, now=None) -> li
         out.append(src_svc.WRITES_NOT_ALLOWED)
     elif source.sync_mode != "write" or source.write_approved_fingerprint != source.header_fingerprint:
         # Same rule for every write path (manual apply, automatic sync, add columns).
-        out.append("This sheet is not approved for writes: run a dry run on its page and approve writes first.")
+        out.append("This sheet is not approved for writes: run a test on its page and approve writes first.")
     if source.status != "mapped":
         out.append("The sheet's mapping needs review (status: %s)." % source.status)
     problem = pl.window_problem(source)

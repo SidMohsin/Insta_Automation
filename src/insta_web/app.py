@@ -28,6 +28,7 @@ from . import health as hl
 from . import reports as rp
 from . import planner as pl
 from . import sheet_sync as ss
+from . import sheet_ux as ux
 from . import metric_history as mh
 from . import sheet_inspect as si
 from . import sources as src_svc
@@ -61,6 +62,7 @@ def format_metric(value) -> str:
 
 
 TEMPLATES.env.filters["metric"] = format_metric
+TEMPLATES.env.filters["local"] = ux.local_time   # "21 Oct, 3:30 PM IST"
 
 EXPIRY_WARN_DAYS = 14
 
@@ -311,10 +313,26 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             m.MetaConnection.owner_user_id == user.id).order_by(m.MetaConnection.id)))
         expiry = {c.id: token_expiry_state(c.token_expires_at) for c in connections}
         cycle = wk.latest_cycles(db, 1)
+        ids = svc.accessible_client_ids(db, user)
+        q = select(m.SheetSource).order_by(m.SheetSource.id)
+        if ids is not None:
+            q = q.where(m.SheetSource.client_id.in_(ids or {-1}))
+        sheets = list(db.scalars(q))
+        sheet_states = {s.id: ux.sheet_state(settings, s) for s in sheets}
+        has_clients = bool(svc.visible_clients(db, user))
+        checklist = [   # (done, text, link)
+            (has_clients, "Create a client" if svc.can_manage_clients(user) else "Get access to a client (ask a manager)",
+             "/clients" if svc.can_manage_clients(user) else None),
+            (bool(rows), "Connect an Instagram account", "/connect" if has_clients else None),
+            (bool(sheets), "Connect a Google Sheet", "/sources" if has_clients else None),
+            (any(st["steps"]["approval"] for st in sheet_states.values()),
+             "Turn on filling for a sheet" + ("" if svc.can_manage_clients(user) else " (a manager approves it)"),
+             f"/sources/{sheets[0].id}" if sheets else None),
+        ]
         return render(request, "dashboard.html", user=user, rows=rows, connections=connections,
                       expiry=expiry, cycle=cycle[0] if cycle and svc.is_admin(user) else None,
-                      can_toggle=svc.can_manage_clients(user),
-                      has_clients=bool(svc.visible_clients(db, user)))
+                      can_toggle=svc.can_manage_clients(user), has_clients=has_clients,
+                      sheets=sheets, sheet_states=sheet_states, checklist=checklist)
 
     # ------------------------------------------------------------ clients & brands
     @app.get("/clients", response_class=HTMLResponse)
@@ -343,6 +361,9 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         db.add(client)
         try:
             db.flush()
+            # Every client starts with one brand of the same name, so accounts can be filed at once
+            # (more brands can be added on this page later).
+            db.add(m.Brand(client_id=client.id, name=name))
             if not svc.is_admin(user):
                 db.add(m.ClientMembership(user_id=user.id, client_id=client.id))
             db.commit()
@@ -805,7 +826,9 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         q = select(m.SheetSource).order_by(m.SheetSource.id)
         if ids is not None:
             q = q.where(m.SheetSource.client_id.in_(ids or {-1}))
-        return render(request, "sources.html", user=user, sources=list(db.scalars(q)),
+        sources = list(db.scalars(q))
+        return render(request, "sources.html", user=user, sources=sources,
+                      states={s.id: ux.sheet_state(settings, s) for s in sources},
                       clients=svc.visible_clients(db, user), can_manage=True,  # members set up their sheets
                       service_account_email=app.state.service_account_email)
 
@@ -846,8 +869,79 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         return RedirectResponse(f"/sources/{source.id}", status_code=303)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
-    def source_page(request: Request, source_id: int, status: str | None = None,
-                    user=Depends(current_user), db=Depends(get_db)):
+    def source_page(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        """The simple sheet page: one status in plain words and four setup steps."""
+        source = _require_source(db, user, source_id)
+        confirmed = {mp.column_index: mp.field for mp in src_svc.mappings(db, source.id).values()}
+        suggested = not confirmed
+        choices = confirmed or ux.suggested_choices(source.inspection)
+        plan_settings = pl.effective_settings(source)
+        manager = svc.can_manage_clients(user)
+        # What still stops a manager's approval, apart from "Allow writes" (which approving turns on).
+        to_approve = [b for b in ss.approval_blockers(source) if b != src_svc.WRITES_NOT_ALLOWED]
+        return render(request, "sheet.html", user=user, source=source, state=ux.sheet_state(settings, source),
+                      summary=ux.column_summary(choices, source.inspection, plan_settings["window"]),
+                      suggested=suggested, plan_settings=plan_settings, last_sync=ss.latest_run(db, source.id),
+                      tz=source.client.timezone, intervals=ss.INTERVALS, sheet_windows=pl.sheet_windows(source),
+                      window_labels=ms.WINDOW_LABELS, can_approve=manager, to_approve=to_approve,
+                      service_account_email=app.state.service_account_email)
+
+    @app.post("/sources/{source_id}/use-suggested", dependencies=[Depends(check_csrf)])
+    def use_suggested_columns(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        """Step 1 in one click: confirm only the confident suggestions (same checks as the table)."""
+        source = _require_source(db, user, source_id)
+        choices = ux.suggested_choices(source.inspection)
+        try:
+            rows = src_svc.confirm_mapping(db, user, source, choices)
+        except src_svc.SourceError as e:
+            db.rollback()
+            flash(request, "error", f"{e} Use 'Change columns' to pick them yourself.")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        audit.record(db, "source.mapping_confirm", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id,
+                     details={"fields": [f"{r.column_letter}={r.field}" for r in rows], "how": "suggested"})
+        revoked = _revoke_writes(db, source, user, "mapping changed")
+        if not source.sync_enabled:      # start checking on schedule: test runs only until approved
+            source.sync_enabled, source.next_sync_at = True, utcnow()
+            source.sync_settings_updated_at, source.sync_settings_updated_by_user_id = utcnow(), user.id
+            db.commit()
+        flash(request, "ok", "Columns saved." + (" Approval was withdrawn because the columns changed." if revoked else ""))
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.post("/sources/{source_id}/start-filling", dependencies=[Depends(check_csrf)])
+    def start_filling(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
+        """Manager/admin: "Allow writes" + "Approve writes" in one step, with exactly the same
+        checks (recent test run, same header layout, valid mapping and age). The server-wide
+        SHEETS_WRITE_ENABLED switch still decides whether anything is written."""
+        source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):
+            raise svc.AccessDenied("start filling")
+        problems = [b for b in ss.approval_blockers(source) if b != src_svc.WRITES_NOT_ALLOWED]
+        if problems:
+            flash(request, "error", "Filling can't be turned on yet: " + " ".join(problems))
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        if not source.writes_allowed:
+            source.protected = False
+            db.commit()
+            audit.record(db, "sheet.writes_allowed", actor=user, entity_type="sheet_source", entity_id=source.id,
+                         client_id=source.client_id, details={"spreadsheet_id": source.spreadsheet_id,
+                                                              "tab": source.tab_name})
+        source.sync_mode, source.write_approved_at = "write", utcnow()
+        source.write_approved_by_user_id, source.write_approved_fingerprint = user.id, source.header_fingerprint
+        if not source.sync_enabled:
+            source.sync_enabled, source.next_sync_at = True, utcnow()
+        db.commit()
+        audit.record(db, "sheet.write_approved", actor=user, entity_type="sheet_source", entity_id=source.id,
+                     client_id=source.client_id, details={"fingerprint": source.header_fingerprint,
+                                                          "dry_run_at": str(source.last_dry_run_at)})
+        flash(request, "ok", "Approved. Filling is on for this sheet." if settings.sheets_write_enabled else
+              "Approved. Filling starts as soon as an admin switches writing on for the app.")
+        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+
+    @app.get("/sources/{source_id}/advanced", response_class=HTMLResponse)
+    def source_advanced(request: Request, source_id: int, status: str | None = None,
+                        user=Depends(current_user), db=Depends(get_db)):
+        """Every detail and expert option (column table, link scan, previews, definitions)."""
         source = _require_source(db, user, source_id)
         scan = src_svc.latest_scan(db, source.id)
         rows = src_svc.scan_links_rows(db, scan.id, status) if scan else []
@@ -1018,7 +1112,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     def revoke_writes(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
         _revoke_writes(db, source, user, "revoked by user")
-        flash(request, "ok", "This sheet is back in dry-run mode.")
+        flash(request, "ok", "Filling is paused: runs are test runs again (nothing is written).")
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/allow-writes", dependencies=[Depends(check_csrf)])
@@ -1056,17 +1150,17 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         except (ss.SetupError, src_svc.SourceError) as e:
             db.rollback()
             flash(request, "error", str(e))
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         except SheetsError as e:
             db.rollback()
             flash(request, "error", _sheet_error_text(e))
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         audit.record(db, "sheet.columns_added", actor=user, entity_type="sheet_source", entity_id=source.id,
                      client_id=source.client_id, details={"cells": cells, "fields": fields})
         revoked = _revoke_writes(db, source, user, "columns added")
         flash(request, "ok", f"Added and mapped {len(cells)} column(s) ({cells[0]}–{cells[-1]})."
               + (" Run Sync now (dry run) and approve writes again." if revoked else " Run Sync now to preview."))
-        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
 
     @app.get("/sheet-syncs/{run_id}", response_class=HTMLResponse)
     def sheet_sync_page(request: Request, run_id: int, outcome: str | None = None,
@@ -1094,14 +1188,14 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             scan = src_svc.scan_links(db, user, source, app.state.sheets_reader_factory(source.spreadsheet_id))
         except src_svc.SourceError as e:
             flash(request, "error", str(e))
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         except SheetsError as e:
             flash(request, "error", _sheet_error_text(e))
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         audit.record(db, "source.link_scan", actor=user, entity_type="link_scan", entity_id=scan.id,
                      client_id=source.client_id, details={k: v for k, v in scan.counts.items() if v})
         flash(request, "ok", f"Scanned {scan.counts.get('total', 0)} links: {scan.counts.get('matched', 0)} matched.")
-        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
 
 
     # ------------------------------------------------------------ Phase 7: dry-run planner (no writes)
@@ -1114,13 +1208,13 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             raise svc.AccessDenied("planning settings")
         if reach_metric not in pl.REACH_OPTIONS or engagement_metric not in pl.ENGAGEMENT_OPTIONS:
             flash(request, "error", "Unknown metric definition.")
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         before = {k: pl.effective_settings(source)[k] for k in pl.PLANNING_KEYS}
         after = {"reach_metric": reach_metric, "engagement_metric": engagement_metric,
                  "include_late": bool(include_late), "allow_ageless_columns": bool(allow_ageless_columns)}
         if after == before:
             flash(request, "ok", "Planning settings unchanged.")
-            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+            return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
         source.plan_settings = {**(source.plan_settings or {}), **after}   # keeps the measurement age
         db.commit()
         audit.record(db, "source.plan_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
@@ -1128,7 +1222,7 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         revoked = _revoke_writes(db, source, user, "planning settings changed")
         flash(request, "ok", "Planning settings saved (provisional, pending business confirmation)."
               + (" Write approval was withdrawn: run a dry run and approve again." if revoked else ""))
-        return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        return RedirectResponse(f"/sources/{source_id}/advanced", status_code=303)
 
     @app.post("/sources/{source_id}/plan", dependencies=[Depends(check_csrf)])
     def source_plan(request: Request, source_id: int, user=Depends(current_user), db=Depends(get_db)):

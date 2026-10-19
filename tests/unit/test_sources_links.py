@@ -281,12 +281,12 @@ def test_web_flow_connect_map_scan_read_only(world):
                                  "spreadsheet_id": "SHEETID1234567890abcdef", "title": "Copy",
                                  "tab": "Tracker  Monthly Calendar"}, follow_redirects=False)
     sid = int(r.headers["location"].rsplit("/", 1)[1])
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "read-only (never written)" in page and "Live Link" in page and "formula" in page
     data = {"csrf_token": csrf, **{f"field_{k}": v for k, v in STD.items()}}
     c.post(f"/sources/{sid}/mapping", data=data)
     c.post(f"/sources/{sid}/scan", data={"csrf_token": csrf})
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "matched: 2" in page and "other client: 1" in page and "@a" in page
     assert all(call == "metadata" or call[0] in ("inspect", "read") for call in world["reader"].calls)
 
@@ -423,7 +423,7 @@ def test_mapping_page_shows_protection_and_ambiguity(world):
     sid = make_source(world)
     c = TestClient(world["app"])
     login(c, "admin@x.com", "ADMIN")
-    page = c.get(f"/sources/{sid}").text
+    page = c.get(f"/sources/{sid}/advanced").text
     assert "protected: manual metric" in page and "states no measurement age" in page
     assert 'name="field_2" disabled' in page
 
