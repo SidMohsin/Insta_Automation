@@ -59,6 +59,9 @@ def blockers(settings, source: m.SheetSource, plan: m.WritePlan, now=None) -> li
         out.append("This sheet is not approved for writes: run a dry run on its page and approve writes first.")
     if source.status != "mapped":
         out.append("The sheet's mapping needs review (status: %s)." % source.status)
+    problem = pl.window_problem(source)
+    if problem:
+        out.append(problem)
     if plan.header_fingerprint != source.header_fingerprint:
         out.append("The preview was built from a different header/mapping. Build a new preview.")
     if as_utc(plan.created_at) < now - MAX_PLAN_AGE:

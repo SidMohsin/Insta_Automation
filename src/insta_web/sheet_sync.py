@@ -84,6 +84,9 @@ def write_blockers(settings, source: m.SheetSource) -> list[str]:
         out.append(src_svc.WRITES_NOT_ALLOWED)
     if source.status != "mapped":
         out.append(f"The column mapping needs review (status: {source.status}).")
+    problem = pl.window_problem(source)
+    if problem:
+        out.append(problem)
     return out
 
 
@@ -99,6 +102,9 @@ def approval_blockers(source: m.SheetSource, now=None) -> list[str]:
         out.append("Run a successful dry run first (at most 7 days old) and review it.")
     elif source.last_dry_run_fingerprint != source.header_fingerprint:
         out.append("The last dry run used a different header layout; run a new dry run.")
+    problem = pl.window_problem(source)
+    if problem:
+        out.append(problem)
     return out
 
 
@@ -268,6 +274,9 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
     run.mode = "dry_run" if blockers else "write"
     run.blocked_reasons = blockers
     db.commit()
+    problem = pl.window_problem(source)          # scheduled and manual runs alike: never another window
+    if problem:
+        return _block(ctx, problem)
     if source.status != "mapped":
         return _block(ctx, f"The column mapping needs review (status: {source.status}).")
     maps = src_svc.mappings(db, source.id)

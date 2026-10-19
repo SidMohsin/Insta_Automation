@@ -865,7 +865,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                       approval_blockers=ss.approval_blockers(source), intervals=ss.INTERVALS,
                       lifetime_policies=ss.LIFETIME_POLICIES, live_fields=src_svc.LIVE_FIELDS,
                       seven_day_fields=src_svc.METRIC_FIELDS, addable=ss.addable_fields(db, source),
-                      sheet_windows=pl.sheet_windows(), window_labels=ms.WINDOW_LABELS,
+                      sheet_windows=pl.sheet_windows(source), window_labels=ms.WINDOW_LABELS,
+                      window_problem=pl.window_problem(source),
                       ninety_day_fields=si.NINETY_DAY_FIELDS,
                       add_blockers=ss.add_blockers(settings, source))
 
@@ -928,8 +929,12 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             flash(request, "error", "Choose a valid interval and lifetime policy.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
         current_window = pl.effective_settings(source)["window"]
-        if value_window and value_window not in pl.sheet_windows():
-            flash(request, "error", "Choose a valid measurement age (7 or 30 days).")
+        # Changing TO a window this sheet may not use is refused (1 day: test mode + test sheet only).
+        # Re-submitting the saved value unchanged is fine even if it is unavailable: it stays saved
+        # and blocked until a manager/admin explicitly chooses another age.
+        if value_window and value_window != current_window and value_window not in pl.sheet_windows(source):
+            flash(request, "error", "Choose a valid measurement age (7 or 30 days; 1 day only on test sheets "
+                                    "with test mode on).")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
         old = {"enabled": source.sync_enabled, "interval": source.sync_interval_minutes,
                "lifetime_policy": source.lifetime_policy, "auto_write_7d": source.auto_write_7d,
@@ -951,11 +956,15 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                "window": pl.effective_settings(source)["window"]}
         audit.record(db, "sheet.sync_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
                      client_id=source.client_id, details={"from": str(old), "to": str(new)})
-        # Different numbers would go into the same columns: a manager must look at a dry run again.
-        revoked = window_changed and _revoke_writes(db, source, user, "measurement age changed")
+        # Different numbers (or numbers that were not in the reviewed dry run) would be written:
+        # a manager must look at a dry run again. Unchanged values never withdraw the approval.
+        auto_changed = old["auto_write_7d"] != source.auto_write_7d
+        why = ("measurement age changed" if window_changed else
+               "automatic milestone writing changed" if auto_changed else None)
+        revoked = bool(why) and _revoke_writes(db, source, user, why)
         flash(request, "ok", "Automatic sync settings saved."
-              + (" The measurement age changed, so write approval was withdrawn: run a dry run and ask a "
-                 "manager to approve again." if revoked else ""))
+              + (f" Write approval was withdrawn ({why}): run a dry run and ask a manager to approve again."
+                 if revoked else ""))
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/sync-now", dependencies=[Depends(check_csrf)])
@@ -1101,16 +1110,24 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
                              engagement_metric: str = Form("total_interactions"), include_late: str = Form(""),
                              allow_ageless_columns: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
         source = _require_source(db, user, source_id)
+        if not svc.can_manage_clients(user):     # what the metrics mean is a manager/admin decision
+            raise svc.AccessDenied("planning settings")
         if reach_metric not in pl.REACH_OPTIONS or engagement_metric not in pl.ENGAGEMENT_OPTIONS:
             flash(request, "error", "Unknown metric definition.")
             return RedirectResponse(f"/sources/{source_id}", status_code=303)
-        source.plan_settings = {**(source.plan_settings or {}),     # keeps the sheet's measurement age
-                                "reach_metric": reach_metric, "engagement_metric": engagement_metric,
-                                "include_late": bool(include_late), "allow_ageless_columns": bool(allow_ageless_columns)}
+        before = {k: pl.effective_settings(source)[k] for k in pl.PLANNING_KEYS}
+        after = {"reach_metric": reach_metric, "engagement_metric": engagement_metric,
+                 "include_late": bool(include_late), "allow_ageless_columns": bool(allow_ageless_columns)}
+        if after == before:
+            flash(request, "ok", "Planning settings unchanged.")
+            return RedirectResponse(f"/sources/{source_id}", status_code=303)
+        source.plan_settings = {**(source.plan_settings or {}), **after}   # keeps the measurement age
         db.commit()
         audit.record(db, "source.plan_settings", actor=user, entity_type="sheet_source", entity_id=source.id,
-                     client_id=source.client_id, details=source.plan_settings)
-        flash(request, "ok", "Planning settings saved (provisional, pending business confirmation).")
+                     client_id=source.client_id, details={"from": str(before), "to": str(after)})
+        revoked = _revoke_writes(db, source, user, "planning settings changed")
+        flash(request, "ok", "Planning settings saved (provisional, pending business confirmation)."
+              + (" Write approval was withdrawn: run a dry run and approve again." if revoked else ""))
         return RedirectResponse(f"/sources/{source_id}", status_code=303)
 
     @app.post("/sources/{source_id}/plan", dependencies=[Depends(check_csrf)])

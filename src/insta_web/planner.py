@@ -16,6 +16,7 @@ Value rules (see docs/WEB_APP_PLAN.md, workbook review):
 - Duplicate post links: only the first row (lowest row number) can receive values; later rows
   are flagged duplicate with a pointer to the first.
 """
+import re
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
@@ -64,14 +65,42 @@ def effective_settings(source: m.SheetSource) -> dict:
         s["engagement_metric"] = DEFAULT_SETTINGS["engagement_metric"]
     s["include_late"] = bool(s["include_late"])
     s["allow_ageless_columns"] = bool(s["allow_ageless_columns"])
-    if s["window"] not in sheet_windows():
-        s["window"] = DEFAULT_SETTINGS["window"]
+    # The saved window is returned as saved, never replaced by another one: when it is not
+    # available (window_problem) every sync, preview and write of the sheet is blocked instead.
     return s
 
 
-def sheet_windows() -> tuple[str, ...]:
-    """Windows a sheet may choose for its milestone columns (1 day only when testing is on)."""
-    return (("1d",) if ms.test_windows_enabled() else ()) + SHEET_WINDOWS
+# Settings whose change alters what a sync would write: changing any of them withdraws approval.
+PLANNING_KEYS = ("reach_metric", "engagement_metric", "include_late", "allow_ageless_columns")
+_TEST_TITLE = re.compile(r"\btest\b", re.IGNORECASE)
+
+
+def is_test_sheet(source: m.SheetSource) -> bool:
+    """The agreed test-sheet rule: the stored spreadsheet title contains the word "test"
+    (any case; a whole word, so "Latest" or "Contest" do not count)."""
+    return bool(_TEST_TITLE.search(source.spreadsheet_title or ""))
+
+
+def sheet_windows(source: m.SheetSource | None = None) -> tuple[str, ...]:
+    """Windows this sheet may use for its milestone columns. The 1-day test window only with
+    ALLOW_TEST_WINDOWS=1 AND a test sheet (no source given: never offered)."""
+    test = source is not None and ms.test_windows_enabled() and is_test_sheet(source)
+    return (("1d",) if test else ()) + SHEET_WINDOWS
+
+
+def window_problem(source: m.SheetSource) -> str | None:
+    """Why the sheet's saved measurement age cannot be used (None = usable). Blocks every sync,
+    preview and write of the sheet; the saved value is kept for an admin/manager to resolve."""
+    saved = (source.plan_settings or {}).get("window")
+    if saved is None or saved in sheet_windows(source):
+        return None
+    if saved in ms.TEST_WINDOWS:
+        why = ("test windows are switched off on this server (ALLOW_TEST_WINDOWS)" if not ms.test_windows_enabled()
+               else "it is only allowed on test sheets (title containing the word 'test')")
+        return (f"This sheet is set to the 1-day test age, but {why}. Nothing is synchronized or written "
+                f"until a manager or admin chooses 7 or 30 days on the sheet's page.")
+    return (f"This sheet's saved measurement age ({saved!r}) is not available. Nothing is synchronized or "
+            f"written until a manager or admin chooses 7 or 30 days on the sheet's page.")
 
 
 def field_window(field: str, settings: dict) -> str:
@@ -169,6 +198,9 @@ def build_plan(db: Session, user: m.User | None, source: m.SheetSource, reader, 
     now = now or utcnow()
     if source.status != "mapped":
         raise PlanError("Confirm the column mapping before planning.")
+    problem = window_problem(source)
+    if problem:
+        raise PlanError(problem)
     settings = effective_settings(source)
     maps = src_svc.mappings(db, source.id)
     metric_maps = sorted([mp for mp in maps.values() if mp.field in src_svc.METRIC_FIELDS],

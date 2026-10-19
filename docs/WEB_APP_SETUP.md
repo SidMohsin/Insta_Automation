@@ -268,7 +268,7 @@ Migration `0007_apply_ledger` (additive).
 | Role | Can do | Cannot do |
 |---|---|---|
 | ADMIN | Everything: **Users**, every client (no membership needed), team access, account enable/disable, sheet mapping, previews, guarded apply, worker cycles, full audit log | Change their own role or deactivate themselves (ask another admin) |
-| STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, **allow writes and approve writes**, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
+| STUDIO_MANAGER | Create clients; for clients they are a member of: brands, timezone, sheet connection/mapping, **allow writes, approve writes, planning settings**, previews, guarded apply, account enable/disable, and adding/removing **CREATOR** users | Users page, other clients, managing other managers or admins, removing themselves |
 | CREATOR (worker) | For clients they are a member of: connect Instagram, test fetch, ingestion, **connect and map their client's sheets, automatic sync settings, dry runs, back to dry run**, reports/Top posts/CSV, health and audit for those clients | Users, client/brand/team settings, allowing or approving writes, anything of another client (returns "Not found") |
 
 There is no public sign-up, no password and no shared login. Production sign-in is Google and
@@ -486,11 +486,16 @@ replaces a valid value or becomes 0.
    write permission as a sync).
 3. **Automatic sync** panel: tick *Synchronize automatically*, choose the interval (every hour, 6 h
    (default), 12 h, 24 h), the lifetime policy, the **measurement age** of the milestone columns
-   (7 or 30 days; changing it withdraws write approval) and whether milestone values are written
-   automatically (on for new sheets).
-   *Testing only:* with `ALLOW_TEST_WINDOWS=1` in `.env` the age can also be **1 day**, so a real
-   milestone write can be watched within a day (post a new Reel, paste its link within a few hours).
-   Never set it on a server with real sheets.
+   (7 or 30 days) and whether milestone values are written automatically (on for new sheets).
+   Changing the age or the automatic-writing switch withdraws write approval; saving unchanged values
+   does not. **Planning settings** (what "Viewers"/"Engagement" mean, late values, ageless columns) can
+   only be changed by a manager or admin, and a change also withdraws approval.
+   *Testing only:* with `ALLOW_TEST_WINDOWS=1` in `.env` the age can also be **1 day**, only on test
+   sheets (stored title contains the word "test", any case), so a real milestone write can be watched
+   within a day (post a new Reel, paste its link within a few hours). Never set it on a server with
+   real sheets. A sheet whose saved age is not available (e.g. 1 day with test mode off) is **blocked**:
+   nothing is synchronized or written, the saved value is kept, and the page asks a manager or admin to
+   choose 7 or 30 days. It never silently switches to another age.
 4. **Sync now** runs a **dry run** (the default mode) in the background: the run page refreshes itself
    until it finishes, then lists every row and cell with the value it *would* write and why other
    rows/cells are skipped. Nothing is written. A second click while it runs is refused (one sync per

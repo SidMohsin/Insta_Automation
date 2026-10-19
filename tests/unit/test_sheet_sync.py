@@ -959,7 +959,7 @@ def test_changing_the_age_withdraws_approval_and_1_day_needs_test_mode(world, mo
     r = c.post(f"/sources/{sid}/sync-settings", data={**form, "value_window": "1d"})
     assert "Choose a valid measurement age" in r.text
     r = c.post(f"/sources/{sid}/sync-settings", data={**form, "value_window": "30d"})
-    assert "write approval was withdrawn" in r.text
+    assert "Write approval was withdrawn (measurement age changed)" in r.text
     with world["sf"]() as db:
         src = db.get(m.SheetSource, sid)
         assert pl.effective_settings(src)["window"] == "30d" and src.sync_mode == "dry_run"
@@ -971,7 +971,7 @@ def test_changing_the_age_withdraws_approval_and_1_day_needs_test_mode(world, mo
         assert pl.effective_settings(db.get(m.SheetSource, sid))["window"] == "30d"
     monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
     assert "1 day (testing only)" in c.get(f"/sources/{sid}").text
-    assert "write approval was withdrawn" not in c.post(f"/sources/{sid}/sync-settings",
+    assert "Write approval was withdrawn" not in c.post(f"/sources/{sid}/sync-settings",
                                                         data={**form, "value_window": "1d"}).text  # not approved now
 
 
@@ -983,9 +983,11 @@ def test_1_day_test_window_end_to_end(world, monkeypatch):
     approve(world)
     run = sync(world, write_enabled=True, now=NOW + timedelta(minutes=5))
     assert world["book"].cell("D4") == 200 and "1-day value" in items(world, run.id)[(4, "views_7d")][2]
-    monkeypatch.delenv("ALLOW_TEST_WINDOWS")
-    with world["sf"]() as db:                                            # test mode off: back to 7 days
-        assert pl.effective_settings(db.get(m.SheetSource, world["ids"]["src"]))["window"] == "7d"
+    monkeypatch.delenv("ALLOW_TEST_WINDOWS")                             # test mode off: never another age
+    run = sync(world, write_enabled=True, now=NOW + timedelta(hours=2))
+    assert run.status == "blocked" and "1-day test age" in run.error_summary
+    with world["sf"]() as db:
+        assert db.get(m.SheetSource, world["ids"]["src"]).plan_settings["window"] == "1d"   # kept as saved
 
 
 def test_worker_targets_each_window_once(world, monkeypatch):
@@ -1007,3 +1009,152 @@ def test_worker_targets_each_window_once(world, monkeypatch):
         assert ms.due_media(db, acc, NOW) == []                          # 1 day: only in test mode
         monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
         assert len(ms.due_media(db, acc, NOW)) == 1
+
+
+
+# ------------------------------------------------------------------ B1: approval follows the settings it was given for
+def approved_sheet(w):
+    """Allowed, dry-run and approved (writes still need the server switch)."""
+    sync(w)
+    approve(w)
+    with w["sf"]() as db:
+        assert db.get(m.SheetSource, w["ids"]["src"]).sync_mode == "write"
+
+
+def approval_state(w):
+    with w["sf"]() as db:
+        src = db.get(m.SheetSource, w["ids"]["src"])
+        reasons = [a.details.get("reason") for a in db.scalars(select(m.AuditLog).where(
+            m.AuditLog.action == "sheet.write_revoked").order_by(m.AuditLog.id))]
+        return src.sync_mode, src.write_approved_fingerprint is not None, reasons
+
+
+PLAN_FORM = {"reach_metric": "reach", "engagement_metric": "total_interactions"}
+
+
+def test_planning_settings_are_manager_only_and_a_change_withdraws_approval(world):
+    sid = world["ids"]["src"]
+    approved_sheet(world)
+    cr, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
+    assert "Only a manager or admin can change these settings" in cr.get(f"/sources/{sid}").text
+    r = cr.post(f"/sources/{sid}/plan-settings", data={"csrf_token": csrf, **PLAN_FORM,
+                                                       "engagement_metric": "sum_basic"})
+    assert r.status_code == 404 and approval_state(world)[:2] == ("write", True)   # direct request refused
+    mgr, mcsrf = web(world, "mgr@x.com", "STUDIO_MANAGER", member_of="ca")
+    r = mgr.post(f"/sources/{sid}/plan-settings", data={"csrf_token": mcsrf, **PLAN_FORM})
+    assert "Planning settings unchanged" in r.text and approval_state(world) == ("write", True, [])
+    r = mgr.post(f"/sources/{sid}/plan-settings", data={"csrf_token": mcsrf, **PLAN_FORM, "include_late": "1"})
+    assert "Write approval was withdrawn" in r.text
+    assert approval_state(world) == ("dry_run", False, ["planning settings changed"])
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert src.plan_settings["window"] == "7d" and src.plan_settings["include_late"] is True   # age kept
+        a = db.scalar(select(m.AuditLog).where(m.AuditLog.action == "source.plan_settings"))
+        assert "'include_late': True" in a.details["to"] and "'include_late': False" in a.details["from"]
+
+
+def test_auto_write_change_withdraws_approval_but_unchanged_saves_do_not(world):
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:
+        db.get(m.SheetSource, sid).auto_write_7d = True
+        db.commit()
+    approved_sheet(world)
+    c, csrf = web(world, "cr@x.com", "CREATOR", member_of="ca")
+    same = {"csrf_token": csrf, "sync_interval_minutes": "720", "lifetime_policy": "refresh",
+            "auto_write_7d": "1", "value_window": "7d"}
+    r = c.post(f"/sources/{sid}/sync-settings", data=same)            # interval only: approval kept
+    assert "withdrawn" not in r.text and approval_state(world) == ("write", True, [])
+    r = c.post(f"/sources/{sid}/sync-settings", data={k: v for k, v in same.items() if k != "auto_write_7d"})
+    assert "Write approval was withdrawn (automatic milestone writing changed)" in r.text
+    assert approval_state(world) == ("dry_run", False, ["automatic milestone writing changed"])
+
+
+@pytest.mark.parametrize("saved", ["1d", "5d", "90d"])
+def test_unavailable_saved_window_blocks_everything_and_is_kept(world, saved):
+    sid = world["ids"]["src"]
+    approved_sheet(world)
+    with world["sf"]() as db:                              # e.g. 1 day saved while test mode is off
+        src = db.get(m.SheetSource, sid)
+        src.plan_settings = {"window": saved}
+        db.commit()
+        problem = pl.window_problem(src)
+        assert problem and any(problem == b for b in ss.write_blockers(Settings(sheets_write_enabled=True), src))
+        assert problem in ss.approval_blockers(src, NOW)
+        with pytest.raises(pl.PlanError, match="Nothing is synchronized"):
+            pl.build_plan(db, None, src, world["book"])                          # manual preview
+    reads_before = world["book"].reads
+    run = sync(world, write_enabled=True)                                        # manual/scheduled sync
+    assert run.status == "blocked" and run.mode == "dry_run" and "Nothing is synchronized" in run.error_summary
+    with world["sf"]() as db:
+        assert ss.run_items(db, run.id) == []                                    # not even planned
+    assert world["book"].writes == [] and world["book"].reads == reads_before   # sheet not even read
+    c, csrf = web(world, "admin@x.com", "ADMIN")
+    page = c.get(f"/sources/{sid}").text
+    assert "Synchronization is blocked" in page and "(not available here)" in page
+    form = {"csrf_token": csrf, "sync_interval_minutes": "360", "lifetime_policy": "refresh", "value_window": saved}
+    c.post(f"/sources/{sid}/sync-settings", data=form)                           # unrelated save: age untouched
+    with world["sf"]() as db:
+        assert db.get(m.SheetSource, sid).plan_settings["window"] == saved
+    c.post(f"/sources/{sid}/sync-settings", data={**form, "value_window": "30d"})  # explicit resolution
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert src.plan_settings["window"] == "30d" and pl.window_problem(src) is None
+
+
+def test_manual_apply_is_blocked_by_an_unavailable_window(world):
+    from insta_web import applier as ap
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, world["ids"]["src"])
+        src.plan_settings = {"window": "1d"}
+        plan = m.WritePlan(source_id=src.id, created_by_user_id=None, header_fingerprint=src.header_fingerprint,
+                           status="preview", counts={}, settings={}, created_at=NOW)
+        assert any("1-day test age" in b for b in ap.blockers(Settings(sheets_write_enabled=True), src, plan, now=NOW))
+
+
+@pytest.mark.parametrize("title,allowed", [("Shared Test Tracker", True), ("DABUR TEST copy", True),
+                                           ("test", True), ("Dabur Tracker", False), ("Latest Reels", False),
+                                           ("Contest entries", False), ("Testing sheet", False)])
+def test_1_day_only_on_test_sheets_even_in_test_mode(world, monkeypatch, title, allowed):
+    monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
+    sid = world["ids"]["src"]
+    with world["sf"]() as db:
+        db.get(m.SheetSource, sid).spreadsheet_title = title
+        db.commit()
+    c, csrf = web(world, "admin@x.com", "ADMIN")
+    assert ("1 day (testing only)" in c.get(f"/sources/{sid}").text) is allowed
+    r = c.post(f"/sources/{sid}/sync-settings", data={"csrf_token": csrf, "sync_interval_minutes": "360",
+                                                      "lifetime_policy": "refresh", "value_window": "1d"})
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, sid)
+        assert ((src.plan_settings or {}).get("window") == "1d") is allowed     # direct request refused
+        if not allowed:
+            assert "Choose a valid measurement age" in r.text
+
+
+def test_worker_never_writes_1_day_values_to_a_non_test_sheet(world, monkeypatch):
+    """Even if a 1-day age reached a real sheet (e.g. set directly in the database), the
+    scheduled worker path blocks the sheet instead of writing test values."""
+    monkeypatch.setenv("ALLOW_TEST_WINDOWS", "1")
+    age_post(world, "BETA22", 26)
+    with world["sf"]() as db:
+        src = db.get(m.SheetSource, world["ids"]["src"])
+        src.spreadsheet_title, src.plan_settings, src.auto_write_7d = "Dabur Tracker", {"window": "1d"}, True
+        src.sync_enabled, src.next_sync_at = True, NOW - timedelta(minutes=1)
+        src.sync_mode, src.write_approved_fingerprint = "write", src.header_fingerprint   # even if approved
+        db.commit()
+        out = ss.run_due(db, cipher=world["cipher"], settings=Settings(**{**world["settings"].__dict__,
+                                                                         "sheets_write_enabled": True}),
+                         graph_factory=world["meta"].factory, reader_factory=lambda sid: world["book"],
+                         writer_factory=lambda sid: world["book"], now=NOW)
+    assert [o["status"] for o in out if o["source_id"] == world["ids"]["src"]] == ["blocked"]
+    assert world["book"].writes == []
+
+
+def test_existing_and_new_sheet_defaults_are_unchanged(world):
+    with world["sf"]() as db:
+        legacy = db.get(m.SheetSource, world["ids"]["src"])
+        legacy.plan_settings = None                                     # like local sheet #3: nothing saved
+        assert pl.effective_settings(legacy)["window"] == "7d" and pl.window_problem(legacy) is None
+        fresh = src_svc.create_source(db, db.get(m.User, world["ids"]["admin"]), world["ids"]["ca"], SID,
+                                      "Shared", "New tab", FakeBook())
+        assert pl.effective_settings(fresh)["window"] == "30d" and not fresh.writes_allowed

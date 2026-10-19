@@ -37,7 +37,8 @@
     <div class="hint">{% if last_sync %}{{ last_sync.counts.get('rows_matched', 0) }} matched &middot; {{ last_sync.counts.get('rows_unmatched', 0) }} unmatched &middot; {{ last_sync.counts.get('verified', 0) }} written &middot; {{ last_sync.counts.get('would_write', 0) }} would write{% endif %}</div></div>
 </div>
 {% if source.last_sync_error %}<div class="callout warn small">{{ icon('alert') }}<div>{{ source.last_sync_error }}</div></div>{% endif %}
-{% if write_blockers %}<div class="callout info small">{{ icon('lock') }}<div><strong>Runs are dry runs: nothing is written to the sheet.</strong>
+{% if window_problem %}<div class="callout error">{{ icon('alert') }}<div><strong>Synchronization is blocked.</strong> {{ window_problem }}</div></div>
+{% elif write_blockers %}<div class="callout info small">{{ icon('lock') }}<div><strong>Runs are dry runs: nothing is written to the sheet.</strong>
 <ul>{% for b in write_blockers %}<li>{{ b }}</li>{% endfor %}</ul></div></div>{% endif %}
 <div class="panel" style="margin-top:12px"><div class="panel-body small">
 <strong>Allow writes to this sheet:</strong> {% if source.writes_allowed %}<span class="pill run-partial">on</span>{% else %}<span class="pill disabled">off</span> &middot; the app only reads this sheet{% endif %}
@@ -71,7 +72,7 @@ connected Instagram posts are updated; posts are never added to the sheet. Lifet
   <label class="check" style="align-self:center"><input type="checkbox" name="sync_enabled" value="1" {% if source.sync_enabled %}checked{% endif %}><span>Synchronize automatically</span></label>
   <div class="field"><label>Interval</label><select name="sync_interval_minutes">{% for k, v in intervals.items() %}<option value="{{ k }}" {% if k == source.sync_interval_minutes %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
   <div class="field"><label>Lifetime/change columns</label><select name="lifetime_policy">{% for k, v in lifetime_policies.items() %}<option value="{{ k }}" {% if k == source.lifetime_policy %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
-  <div class="field"><label>Fill the "7-day" columns with the value at</label><select name="value_window">{% for w in sheet_windows %}<option value="{{ w }}" {% if w == plan_settings.window %}selected{% endif %}>{{ window_labels[w] }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Fill the "7-day" columns with the value at</label><select name="value_window">{% if plan_settings.window not in sheet_windows %}<option value="{{ plan_settings.window }}" selected>{{ window_labels.get(plan_settings.window, plan_settings.window) }} (not available here)</option>{% endif %}{% for w in sheet_windows %}<option value="{{ w }}" {% if w == plan_settings.window %}selected{% endif %}>{{ window_labels[w] }}</option>{% endfor %}</select></div>
   <label class="check" style="align-self:center"><input type="checkbox" name="auto_write_7d" value="1" {% if source.auto_write_7d %}checked{% endif %}><span>Write milestone values automatically (once, blank cells only)</span></label>
 </div>
 <p class="small muted" style="margin:10px 0 0">Milestone columns are filled <strong>once</strong>, when the post reaches that age, and never changed afterwards. Optional 90-day columns are filled at 90 days. Changing the age withdraws write approval.</p>
@@ -159,16 +160,18 @@ values come only from genuine 7-day captures, never from today's lifetime totals
 <div class="callout warn" style="margin-bottom:16px">{{ icon('info') }}<div><span class="pill run-partial">provisional</span>
 These definitions are defaults pending confirmation by the team; they are not confirmed business rules.</div></div>
 <div class="form-grid">
-<div class="field"><label>"Viewers" means</label><select name="reach_metric" {% if not can_manage %}disabled{% endif %}>{% for k in reach_options %}<option value="{{ k }}" {% if plan_settings.reach_metric == k %}selected{% endif %}>Instagram {{ k }}</option>{% endfor %}</select></div>
-<div class="field"><label>"Engagement" means</label><select name="engagement_metric" {% if not can_manage %}disabled{% endif %}>
+<div class="field"><label>"Viewers" means</label><select name="reach_metric" {% if not can_allow_writes %}disabled{% endif %}>{% for k in reach_options %}<option value="{{ k }}" {% if plan_settings.reach_metric == k %}selected{% endif %}>Instagram {{ k }}</option>{% endfor %}</select></div>
+<div class="field"><label>"Engagement" means</label><select name="engagement_metric" {% if not can_allow_writes %}disabled{% endif %}>
 <option value="total_interactions" {% if plan_settings.engagement_metric == 'total_interactions' %}selected{% endif %}>Instagram total_interactions</option>
 <option value="sum_basic" {% if plan_settings.engagement_metric == 'sum_basic' %}selected{% endif %}>likes + comments + shares + saves</option></select></div>
 </div>
 <div style="display:grid;gap:10px;margin-top:16px">
-<label class="check"><input type="checkbox" name="include_late" value="1" {% if plan_settings.include_late %}checked{% endif %} {% if not can_manage %}disabled{% endif %}><span>Include late 7-day values (captured after 192 h)</span></label>
-<label class="check"><input type="checkbox" name="allow_ageless_columns" value="1" {% if plan_settings.allow_ageless_columns %}checked{% endif %} {% if not can_manage %}disabled{% endif %}><span>Plan destination columns whose header states no measurement age</span></label>
+<label class="check"><input type="checkbox" name="include_late" value="1" {% if plan_settings.include_late %}checked{% endif %} {% if not can_allow_writes %}disabled{% endif %}><span>Include late 7-day values (captured after 192 h)</span></label>
+<label class="check"><input type="checkbox" name="allow_ageless_columns" value="1" {% if plan_settings.allow_ageless_columns %}checked{% endif %} {% if not can_allow_writes %}disabled{% endif %}><span>Plan destination columns whose header states no measurement age</span></label>
 </div>
-{% if can_manage %}<div style="margin-top:16px"><button class="btn secondary">Save settings</button></div>{% endif %}
+{% if can_allow_writes %}<div style="margin-top:16px"><button class="btn secondary">Save settings</button></div>
+<p class="small muted" style="margin:8px 0 0">Changing these withdraws write approval.</p>
+{% else %}<p class="small muted" style="margin:12px 0 0">Only a manager or admin can change these settings.</p>{% endif %}
 </form>
 <hr class="divider">
 <form method="post" action="/sources/{{ source.id }}/plan" class="form-row" style="align-items:center"><input type="hidden" name="csrf_token" value="{{ csrf }}">
