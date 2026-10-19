@@ -25,6 +25,7 @@ import socket
 import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
@@ -62,8 +63,14 @@ WOULD_WRITE, PLANNED, VERIFIED, VERIFY_FAILED = "would_write", "planned", "verif
 UNCHANGED, SKIPPED, UNMATCHED, FAILED = "unchanged", "skipped", "unmatched", "failed"
 
 
-def _ts(at) -> str:
-    return as_utc(at).strftime("%Y-%m-%d %H:%M UTC")
+def _ts(at, tz: str | None = None) -> str:
+    """'2026-10-19 14:05 IST' in the client's timezone (UTC when none/unknown)."""
+    try:
+        zone = ZoneInfo(tz or "UTC")
+    except Exception:  # noqa: BLE001 - unknown name: fall back to UTC, never fail a sync
+        zone = ZoneInfo("UTC")
+    local = as_utc(at).astimezone(zone)
+    return local.strftime("%Y-%m-%d %H:%M ") + (local.tzname() or "UTC")
 
 
 def default_holder() -> str:
@@ -390,7 +397,7 @@ def _sync(db: Session, ctx: Ctx, *, cipher, settings, graph_factory, reader_fact
                 else:
                     item.reason = d.reason
                 continue
-            value, captured, reason = _live_value(mp.field, history)
+            value, captured, reason = _live_value(mp.field, history, source.client.timezone)
             item.value_captured_at = as_utc(captured) if captured else None
             if value is None:
                 item.reason = reason
@@ -438,36 +445,36 @@ def _same(existing, value) -> bool:
     return str(existing).strip() == str(value).strip()
 
 
-def _live_value(field_key: str, history: dict):
-    """-> (value to write or None, captured_at, reason)."""
+def _live_value(field_key: str, history: dict, tz: str | None = None):
+    """-> (value to write or None, captured_at, reason). Times are in the client's timezone."""
     spec = si.FIELDS[field_key]
     kind = spec["kind"]
     if kind == "captured_at":
         at = max((p.current_at for p in history.values() if p.current_at), default=None)
-        return (_ts(at), at, "time of the latest capture") if at else (None, None, "no successful capture yet")
+        return (_ts(at, tz), at, "time of the latest capture") if at else (None, None, "no successful capture yet")
     if kind == "previous_captured_at":
         times = {k: p.previous_at for k, p in history.items() if p.previous_at and k in ("views", "total_interactions")}
         if not times:
             return mh.UNAVAILABLE, None, "no earlier capture to compare with"
-        uniq = sorted({_ts(t) for t in times.values()})
+        uniq = sorted({_ts(t, tz) for t in times.values()})
         if len(uniq) == 1:
             return uniq[0], max(times.values()), "time of the previous capture"
-        return "; ".join(f"{k} {_ts(t)}" for k, t in sorted(times.items())), max(times.values()), \
+        return "; ".join(f"{k} {_ts(t, tz)}" for k, t in sorted(times.items())), max(times.values()), \
             "previous captures differ by metric"
     p = history.get(spec["metric"])
     if kind == "lifetime":
         if p is None or p.current is None:
             return None, None, f"{spec['metric']}: {p.reason if p else 'not captured'}; cell left unchanged"
-        return mh.num(p.current), p.current_at, f"latest lifetime value captured {_ts(p.current_at)}"
+        return mh.num(p.current), p.current_at, f"latest lifetime value captured {_ts(p.current_at, tz)}"
     if kind == "previous":
         if p is None or p.previous is None:
             return mh.UNAVAILABLE, p.current_at if p else None, (p.reason if p else "not captured")
-        return mh.num(p.previous), p.previous_at, f"previous capture {_ts(p.previous_at)}"
+        return mh.num(p.previous), p.previous_at, f"previous capture {_ts(p.previous_at, tz)}"
     if kind == "change":
         if p is None or not p.comparable:
             return mh.UNAVAILABLE, p.current_at if p else None, (p.reason if p else "not captured")
-        return mh.num(p.change), p.current_at, (f"change between captures {_ts(p.previous_at)} and "
-                                                f"{_ts(p.current_at)} (not activity per hour)")
+        return mh.num(p.change), p.current_at, (f"change between captures {_ts(p.previous_at, tz)} and "
+                                                f"{_ts(p.current_at, tz)} (not activity per hour)")
     return None, None, "unsupported field"
 
 

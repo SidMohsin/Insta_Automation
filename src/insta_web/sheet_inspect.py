@@ -116,10 +116,10 @@ STANDARD_HEADERS = {
     "lifetime_views": "Lifetime Views (latest)",
     "lifetime_reach": "Lifetime Reach (latest, estimated)",
     "lifetime_interactions": "Lifetime Interactions (latest)",
-    "lifetime_captured_at": "Lifetime Captured At (UTC)",
+    "lifetime_captured_at": "Lifetime Captured At",
     "views_change": "Views Change Since Previous Capture",
     "interactions_change": "Interactions Change Since Previous Capture",
-    "previous_captured_at": "Previous Capture At (UTC)",
+    "previous_captured_at": "Previous Capture At",
 }
 # Field kinds refreshed by the automatic sync (each sync, per the sheet's lifetime policy).
 LIVE_KINDS = ("lifetime", "previous", "change", "captured_at", "previous_captured_at")

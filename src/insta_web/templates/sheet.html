@@ -93,7 +93,8 @@
   <div>
     <h3>Turn on filling</h3>
     {% if st.approval %}
-      <p>Approved {% if source.write_approved_at %}{{ source.write_approved_at | local(tz) }}{% endif %}. The app fills new links on schedule.</p>
+      <p>Approved {% if source.write_approved_at %}{{ source.write_approved_at | local(tz) }}{% endif %}.
+      {% if settings.sheets_write_enabled %}The app fills new links on schedule.{% else %}Filling starts when an admin switches writing on for the app.{% endif %}</p>
       <div class="actions-row">
         <form method="post" action="/sources/{{ source.id }}/revoke-writes" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn secondary sm">Pause filling</button></form>
         {% if can_approve %}<form method="post" action="/sources/{{ source.id }}/allow-writes" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="allow" value="0"><button class="btn link small">Stop and make read-only</button></form>{% endif %}

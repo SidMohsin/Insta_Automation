@@ -295,7 +295,7 @@ def test_write_mode_updates_only_matched_rows_and_mapped_cells(world):
     assert run.mode == "write" and run.status == "completed"
     b = world["book"]
     assert (b.cell("E3"), b.cell("F3"), b.cell("E4"), b.cell("F4"), b.cell("E9")) == (100, 10, 200, 20, 5)
-    assert b.cell("I3") == "2026-10-20 12:00 UTC"
+    assert b.cell("I3") == "2026-10-20 17:30 IST"                      # client timezone (12:00 UTC)
     assert b.cell("G3") == "n/a" and b.cell("J3") == "n/a"               # no earlier capture yet
     assert b.formulas[2][10] == "=F3/E3"                                 # formula column untouched
     for r in (5, 6, 7, 8, 10, 11):                                       # unmatched/duplicate/blank rows untouched
@@ -312,7 +312,7 @@ def test_previous_current_change_history_and_negative_change(world):
     run = sync(world, write_enabled=True, now=later)
     b = world["book"]
     assert (b.cell("E3"), b.cell("G3"), b.cell("H3"), b.cell("L3")) == (130, 30, -2, 100)
-    assert b.cell("J3") == "2026-10-20 12:00 UTC" and b.cell("I3") == "2026-10-20 18:00 UTC"
+    assert b.cell("J3") == "2026-10-20 17:30 IST" and b.cell("I3") == "2026-10-20 23:30 IST"
     with world["sf"]() as db:   # history preserved: both captures still stored
         media = db.scalar(select(m.Media).where(m.Media.shortcode == "ALPHA1"))
         n = db.scalar(select(func.count()).select_from(m.MetricSnapshot).where(
