@@ -22,7 +22,8 @@ from insta_web.settings import Settings
 
 FB_TOKEN = "EAAFAKEfacebooktoken0123456789abcdefghij"
 IG_TOKEN = "IGAAFAKElonglivedtoken0123456789abcdefgh"
-IG_ID = "17841400000000077"
+IG_ID = "17841400000000077"          # professional account ID (/me user_id): media + insights
+SCOPED_ID = "26000000000000123"      # app-scoped ID (/me id, token exchange user_id, Meta callbacks)
 
 
 # ------------------------------------------------------------------ fakes
@@ -44,7 +45,7 @@ class FakeHttp:
 
 
 class FakeIgOAuth:
-    def __init__(self, user_id=IG_ID, permissions=("instagram_business_basic", "instagram_business_manage_insights"),
+    def __init__(self, user_id=SCOPED_ID, permissions=("instagram_business_basic", "instagram_business_manage_insights"),
                  error=None):
         self.user_id, self.permissions, self.error, self.codes, self.refreshed = user_id, permissions, error, [], []
 
@@ -68,7 +69,7 @@ def make_graph(kind, calls, me=None):
             calls.append((kind, token))
 
         def me(self):
-            return me or {"user_id": IG_ID, "username": "pinecap", "account_type": "BUSINESS"}
+            return me or {"id": SCOPED_ID, "user_id": IG_ID, "username": "pinecap", "account_type": "BUSINESS"}
 
         def get_account(self, ig):
             return {"id": ig, "username": "pinecap", "followers_count": 5, "media_count": 1}
@@ -223,7 +224,7 @@ def test_instagram_login_connects_without_facebook_page(world):
     assert r.status_code == 303 and re.match(r"/connections/\d+$", r.headers["location"])
     with world["sf"]() as db:
         conn = db.scalar(select(m.MetaConnection).where(m.MetaConnection.provider == "instagram"))
-        assert conn.fb_user_id == IG_ID and conn.fb_user_name == "@pinecap" and conn.status == m.ACTIVE
+        assert conn.fb_user_id == SCOPED_ID and conn.fb_user_name == "@pinecap" and conn.status == m.ACTIVE
         assert world["cipher"].decrypt(conn.token_ciphertext) == IG_TOKEN
         assert IG_TOKEN.encode() not in open(world["url"].removeprefix("sqlite:///"), "rb").read()
         d = db.scalar(select(m.DiscoveredAccount).where(m.DiscoveredAccount.connection_id == conn.id))
@@ -298,7 +299,7 @@ def test_personal_account_and_missing_insights_permission(world):
     c = TestClient(world["app"])
     login(c, "admin@x.com", "ADMIN")
     app2 = create_app(world["settings"], session_factory=world["sf"], graph_factory=make_graph("facebook", []),
-                      instagram_graph_factory=make_graph("instagram", [], me={"user_id": IG_ID, "username": "me",
+                      instagram_graph_factory=make_graph("instagram", [], me={"id": SCOPED_ID, "user_id": IG_ID, "username": "me",
                                                                               "account_type": "PERSONAL"}),
                       instagram_oauth=FakeIgOAuth())
     c2 = TestClient(app2)
@@ -410,3 +411,43 @@ def test_worker_cycle_refreshes_then_ingests_with_instagram_client(world):
     cycle = wk.run_cycle(world["sf"], world["settings"], factories, instagram_oauth=oauth)
     assert cycle.status == "completed" and oauth.refreshed == [IG_TOKEN]
     assert ("instagram", IG_TOKEN + "R") in calls and ("facebook", FB_TOKEN) in calls
+
+
+# ------------------------------------------------------------------ live finding (19 Oct): two different IDs
+def test_documented_id_shapes_connect_and_unrelated_token_id_is_refused(world):
+    """Meta returns the app-scoped ID in the token exchange (= /me id) and the professional
+    account ID as /me user_id. Media is read with user_id; the connection is keyed by id."""
+    c = TestClient(world["app"])
+    login(c, "admin@x.com", "ADMIN")
+    r, _ = connect(world, c)
+    assert r.status_code == 303
+    with world["sf"]() as db:
+        conn = db.scalar(select(m.MetaConnection).where(m.MetaConnection.provider == "instagram"))
+        d = db.scalar(select(m.DiscoveredAccount).where(m.DiscoveredAccount.connection_id == conn.id))
+        assert (conn.fb_user_id, d.ig_user_id) == (SCOPED_ID, IG_ID)
+    world["oauth"].user_id = "99999999999999999"                      # matches neither ID
+    r, _ = connect(world, c)
+    assert r.status_code == 400 and "inconsistent account IDs" in r.text
+    world["oauth"].user_id = IG_ID                                     # older shape: still accepted
+    assert connect(world, c)[0].status_code == 303
+
+
+def test_instagram_deauthorize_signed_with_instagram_secret_finds_the_connection(world):
+    import base64, hashlib, hmac, json as _json, time as _time
+    c = TestClient(world["app"])
+    login(c, "admin@x.com", "ADMIN")
+    connect(world, c)
+
+    def signed(secret, payload):
+        p = base64.urlsafe_b64encode(_json.dumps(payload).encode()).decode().rstrip("=")
+        sig = hmac.new(secret.encode(), p.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(sig).decode().rstrip("=") + "." + p
+    body = {"algorithm": "HMAC-SHA256", "user_id": SCOPED_ID, "issued_at": int(_time.time())}
+    assert c.post("/meta/deauthorize", data={"signed_request": signed("wrong-secret", body)}).status_code == 400
+    assert c.post("/meta/deauthorize", data={"signed_request": signed("igsecret", body)}).status_code == 200
+    with world["sf"]() as db:
+        conn = db.scalar(select(m.MetaConnection).where(m.MetaConnection.provider == "instagram"))
+        acc_status = [d.status for d in db.scalars(select(m.InstagramAccount).where(
+            m.InstagramAccount.connection_id == conn.id))]
+        assert conn.status == m.NEEDS_REAUTH and conn.token_ciphertext == b""     # token removed
+        assert all(st == m.NEEDS_REAUTH for st in acc_status)

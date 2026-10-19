@@ -58,6 +58,21 @@ def request_hash(signed_request: str) -> str:
     return hashlib.sha256(signed_request.encode()).hexdigest()
 
 
+def parse_signed_request_any(signed_request: str | None, app_secrets, **kw) -> dict:
+    """Verify against each configured secret: Facebook Login callbacks are signed with the Meta
+    app secret, Instagram Login callbacks with the Instagram app secret. Any other failure
+    (malformed, stale, ...) is final; only a signature mismatch tries the next secret."""
+    configured = [s for s in app_secrets if s]
+    if not configured:
+        raise SignedRequestError("app secret not configured")
+    for i, secret in enumerate(configured):
+        try:
+            return parse_signed_request(signed_request, secret, **kw)
+        except SignedRequestError as e:
+            if str(e) != "bad signature" or i == len(configured) - 1:
+                raise
+
+
 def parse_signed_request(signed_request: str | None, app_secret: str, *, now: float | None = None,
                          require_issued_at: bool = False) -> dict:
     if not app_secret:

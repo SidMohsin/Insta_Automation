@@ -226,10 +226,14 @@ def complete_instagram_connection(db: Session, cipher: TokenCipher, user: m.User
     It is stored as a connection (provider 'instagram') with that one discovered account,
     which the person then assigns to a client/brand on the connection page as usual."""
     me = graph.me()
-    ig_id = str(me.get("user_id") or token.user_id or "")
+    # Two documented IDs: `user_id` is the professional account ID (<IG_ID>) used to read media
+    # and insights; `id` is the app-scoped user ID, which the token exchange returns and Meta's
+    # deauthorize/data-deletion callbacks carry, so the connection is keyed by it.
+    ig_id = str(me.get("user_id") or "")
+    scoped_id = str(me.get("id") or token.user_id or ig_id)
     if not ig_id:
         raise ConnectError("Instagram did not return the account ID. Try connecting again.")
-    if token.user_id and str(token.user_id) != ig_id:
+    if token.user_id and str(token.user_id) not in (scoped_id, ig_id):
         raise ConnectError("Instagram returned inconsistent account IDs. Try connecting again.")
     account_type = str(me.get("account_type") or "").upper()
     if account_type and account_type not in PROFESSIONAL_ACCOUNT_TYPES:
@@ -239,9 +243,9 @@ def complete_instagram_connection(db: Session, cipher: TokenCipher, user: m.User
 
     conn = db.scalar(select(m.MetaConnection).where(m.MetaConnection.owner_user_id == user.id,
                                                     m.MetaConnection.provider == m.PROVIDER_INSTAGRAM,
-                                                    m.MetaConnection.fb_user_id == ig_id))
+                                                    m.MetaConnection.fb_user_id == scoped_id))
     if conn is None:
-        conn = m.MetaConnection(owner_user_id=user.id, fb_user_id=ig_id, token_ciphertext=b"",
+        conn = m.MetaConnection(owner_user_id=user.id, fb_user_id=scoped_id, token_ciphertext=b"",
                                 provider=m.PROVIDER_INSTAGRAM)
         db.add(conn)
     conn.fb_user_name = f"@{me.get('username', '')}"

@@ -1292,7 +1292,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         form = await request.form()
         sr = form.get("signed_request")
         try:
-            payload = meta_callbacks.parse_signed_request(sr, settings.meta_app_secret)
+            payload = meta_callbacks.parse_signed_request_any(
+                sr, (settings.meta_app_secret, settings.instagram_app_secret))
         except meta_callbacks.SignedRequestError as e:
             audit.record(db, "meta.deauthorize", actor_label="meta", outcome="rejected", details={"reason": str(e)})
             return JSONResponse({"error": "invalid signed_request"}, status_code=400)
@@ -1306,7 +1307,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         form = await request.form()
         sr = form.get("signed_request")
         try:
-            payload = meta_callbacks.parse_signed_request(sr, settings.meta_app_secret, require_issued_at=True)
+            payload = meta_callbacks.parse_signed_request_any(
+                sr, (settings.meta_app_secret, settings.instagram_app_secret), require_issued_at=True)
         except meta_callbacks.SignedRequestError as e:
             audit.record(db, "meta.data_deletion", actor_label="meta", outcome="rejected", details={"reason": str(e)})
             return JSONResponse({"error": "invalid signed_request"}, status_code=400)

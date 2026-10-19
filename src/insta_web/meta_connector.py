@@ -185,7 +185,9 @@ class InstagramGraphClient(MetaClient):
         self.base = f"{IG_GRAPH}/{version}"
 
     def me(self) -> dict:
-        body = self._get("me", {"fields": "user_id,username,account_type,name"})
+        # id = app-scoped user ID (what the token exchange and Meta's deauthorize/data-deletion
+        # callbacks carry); user_id = the professional account ID (<IG_ID>) used for media calls.
+        body = self._get("me", {"fields": "id,user_id,username,account_type,name"})
         # Documented responses are either the object itself or wrapped in data[0].
         if isinstance(body.get("data"), list) and body["data"]:
             return body["data"][0]
