@@ -19,7 +19,7 @@
   <div class="stat"><div class="label">Media stored</div><div class="value">{{ totals.media | metric }}</div><div class="hint">in the database</div></div>
   <div class="stat"><div class="label">Listed by Instagram</div><div class="value">{{ totals.available | metric }}</div><div class="hint">currently available</div></div>
   <div class="stat"><div class="label">Metric observations</div><div class="value">{{ totals.snapshots | metric }}</div><div class="hint">append-only history</div></div>
-  <div class="stat"><div class="label">Last ingestion</div><div class="value" style="font-size:16px;padding-top:6px">{% if run %}<span class="pill run-{{ run.status }}">{{ run.status }}</span>{% else %}<span class="muted">none</span>{% endif %}</div><div class="hint">{{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') if run else 'not run yet' }}</div></div>
+  <div class="stat"><div class="label">Last ingestion</div><div class="value" style="font-size:16px;padding-top:6px">{% if run %}<span class="pill run-{{ run.status }}">{{ run.status }}</span>{% else %}<span class="muted">none</span>{% endif %}</div><div class="hint">{{ (run.started_at | localfull) if run else 'not run yet' }}</div></div>
 </div>
 
 <section class="section">
@@ -36,11 +36,11 @@
 {% if views %}<span class="meta">{% if totals.media > views|length %}Showing the newest {{ views|length }} of {{ totals.media }}.{% else %}{{ views|length }} item(s){% endif %}</span>{% endif %}</div>
 {% if views %}
 <div class="table-wrap stack-sm"><table>
-<thead><tr><th>Published (UTC)</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th><th>Change since previous capture</th><th>7-day value</th></tr></thead>
+<thead><tr><th>Published</th><th>Type</th><th>Latest observed lifetime metrics</th><th>Captured</th><th>Change since previous capture</th><th>7-day value</th></tr></thead>
 <tbody>
 {% for v in views %}{% set x = v.media %}
 <tr>
-<td class="small"><span class="num nowrap">{{ x.published_at.strftime('%Y-%m-%d %H:%M') if x.published_at else "unknown" }}</span>
+<td class="small"><span class="num nowrap">{{ (x.published_at | localfull) if x.published_at else "unknown" }}</span>
 <span class="sub mono">{{ x.ig_media_id }}</span>
 {% if x.permalink %}<a href="{{ x.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}
 {% if not x.is_available %}<div class="err">no longer listed</div>{% endif %}</td>
@@ -48,10 +48,10 @@
 <td class="small" data-label="Latest observed lifetime metrics">{% if v.metrics %}<div class="metrics">
 {% for name, s in v.metrics.items() %}<span>{{ name }}: {% if s.status == 'ok' %}<strong>{{ s.value | metric }}</strong>{% else %}<span class="muted" title="{{ s.detail or '' }}">{{ s.status }}</span>{% endif %}</span>{% endfor %}
 </div>{% else %}<span class="muted">No observations yet</span>{% endif %}</td>
-<td class="small muted nowrap" data-label="Captured">{{ v.captured_at.strftime('%Y-%m-%d %H:%M') if v.captured_at else "" }}</td>
+<td class="small muted nowrap" data-label="Captured">{{ (v.captured_at | localfull) if v.captured_at else "" }}</td>
 <td class="small" data-label="Change since previous capture">{% set h = history.get(x.id, {}) %}{% set pv = h.get('views') %}
 {% if pv and pv.previous_at %}<div class="metrics">{% for k, label in (('views', 'views'), ('reach', 'reach (est.)'), ('total_interactions', 'interactions')) %}{% set p = h.get(k) %}<span>{{ label }}: {% if p and p.change is not none %}<strong>{{ '%+d' % p.change if p.change == p.change|int else '%+.2f' % p.change }}</strong>{% else %}<span class="muted">n/a</span>{% endif %}</span>{% endfor %}</div>
-<span class="sub">{{ pv.previous_at.strftime('%m-%d %H:%M') }} &rarr; {{ pv.current_at.strftime('%m-%d %H:%M') }} UTC</span>{% else %}<span class="muted">{{ pv.reason if pv else 'no capture yet' }}</span>{% endif %}</td>
+<span class="sub">{{ (pv.previous_at | localfull) }} &rarr; {{ (pv.current_at | localfull) }}</span>{% else %}<span class="muted">{{ pv.reason if pv else 'no capture yet' }}</span>{% endif %}</td>
 <td class="small" data-label="7-day value">{% set mv = milestones.get(x.id) %}{% if mv %}
 <div>{% if mv.is_late %}<span class="pill run-partial">late</span> {% endif %}<span class="muted">at {{ '%.1f' % mv.age_hours }} h</span></div>
 <div class="metrics">{% for name, (st, val) in mv.values.items() %}<span>{{ name }}: {% if st == 'ok' %}<strong>{{ val | metric }}</strong>{% else %}<span class="muted">{{ st }}</span>{% endif %}</span>{% endfor %}</div>
@@ -66,10 +66,10 @@
 {% if runs %}<section class="section">
 <div class="section-head"><h2 class="section-title">Recent runs</h2></div>
 <div class="table-wrap"><table>
-<thead><tr><th>Started (UTC)</th><th>Status</th><th>Listed / new</th><th>Processed</th><th>Values ok / missing / unsupported / error</th><th>Scan</th></tr></thead>
+<thead><tr><th>Started</th><th>Status</th><th>Listed / new</th><th>Processed</th><th>Values ok / missing / unsupported / error</th><th>Scan</th></tr></thead>
 <tbody>
 {% for r in runs %}<tr class="small">
-<td class="num nowrap">{{ r.started_at.strftime('%Y-%m-%d %H:%M') }}</td><td><span class="pill run-{{ r.status }}">{{ r.status }}</span></td>
+<td class="num nowrap">{{ (r.started_at | localfull) }}</td><td><span class="pill run-{{ r.status }}">{{ r.status }}</span></td>
 <td class="num">{{ r.media_discovered }} / {{ r.media_created }}</td><td class="num">{{ r.media_processed }}{% if r.media_failed %} ({{ r.media_failed }} failed){% endif %}</td>
 <td class="num">{{ r.snapshots_ok }} / {{ r.snapshots_missing }} / {{ r.snapshots_unsupported }} / {{ r.snapshots_error }}</td>
 <td>{{ "complete" if r.pagination_complete else ("limit" if r.limit_reached else "incomplete") }}</td>

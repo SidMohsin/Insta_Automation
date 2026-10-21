@@ -56,7 +56,7 @@ def test_admin_preprovisions_user_and_first_google_sign_in_links_it(world):
     assert 'href="/users"' in admin.get("/").text
     r = admin.post("/users", data={"csrf_token": csrf, "email": f" Sam@{DOMAIN} ", "role": "STUDIO_MANAGER"})
     assert r.status_code == 200 and f"Added sam@{DOMAIN} as STUDIO_MANAGER" in r.text
-    assert "no Google sign-in yet" in admin.get("/users").text
+    assert "Google: not yet" in admin.get("/users").text
     # wrong domain and duplicates are refused
     admin.post("/users", data={"csrf_token": csrf, "email": "eve@evil.example", "role": "ADMIN"})
     assert user(world, "eve@evil.example") is None

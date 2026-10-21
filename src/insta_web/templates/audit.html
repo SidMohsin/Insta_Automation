@@ -12,10 +12,10 @@
 <section class="section">
 {% if entries %}
 <div class="table-wrap"><table>
-<thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Entity</th><th>Outcome</th><th>Details</th></tr></thead>
+<thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Entity</th><th>Outcome</th><th>Details</th></tr></thead>
 <tbody>
 {% for e in entries %}<tr class="small">
-<td class="num nowrap muted">{{ e.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+<td class="num nowrap muted">{{ (e.created_at | localfull) }}</td>
 <td>{{ e.actor.email if e.actor else e.actor_label }}</td>
 <td><code>{{ e.action }}</code></td>
 <td class="nowrap">{% if e.entity_type %}{{ e.entity_type }} #{{ e.entity_id if e.entity_id is not none else '' }}{% endif %}</td>
@@ -29,10 +29,10 @@
 <section class="section">
 <div class="section-head"><h2 class="section-title">Worker cycles</h2></div>
 <div class="table-wrap"><table>
-<thead><tr><th>Started (UTC)</th><th>Status</th><th>Processed / skipped / failed</th><th>Per account</th></tr></thead>
+<thead><tr><th>Started</th><th>Status</th><th>Processed / skipped / failed</th><th>Per account</th></tr></thead>
 <tbody>
 {% for c in cycles %}<tr class="small">
-<td class="num nowrap">{{ c.started_at.strftime('%Y-%m-%d %H:%M') }}</td>
+<td class="num nowrap">{{ (c.started_at | localfull) }}</td>
 <td><span class="pill run-{{ 'success' if c.status == 'completed' else 'partial' }}">{{ c.status }}</span></td>
 <td class="num">{{ c.accounts_processed }} / {{ c.accounts_skipped }} / {{ c.accounts_failed }}</td>
 <td class="muted">{% for o in c.outcomes %}@{{ o.username or o.account_id }}: {{ o.outcome }}{% if o.detail %} ({{ o.detail }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% if c.error_summary %} {{ c.error_summary }}{% endif %}</td>

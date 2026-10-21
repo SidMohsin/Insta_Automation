@@ -7,7 +7,7 @@
   <div class="titles">
     <div class="eyebrow">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</div>
     <h1 class="page-title">Dry-run preview #{{ plan.id }}</h1>
-    <p class="page-sub">Built {{ plan.created_at.strftime('%Y-%m-%d %H:%M UTC') }} &middot; {{ plan.counts.link_rows }} link rows.
+    <p class="page-sub">Built {{ (plan.created_at | localfull) }} &middot; {{ plan.counts.link_rows }} link rows.
     <strong>Nothing has been written to the sheet.</strong></p>
   </div>
 </div>
@@ -57,7 +57,7 @@ Every write is recorded in the ledger and read back.</p>
 <td>{% if it.account_id and accounts.get(it.account_id) %}@{{ accounts[it.account_id].ig_username }}{% endif %}
 <span class="sub mono">{{ it.shortcode or it.raw_link[:40] }}</span></td>
 <td>{{ it.metric }}</td>
-<td class="nowrap">{% if it.milestone_captured_at %}{{ it.milestone_captured_at.strftime('%Y-%m-%d %H:%M') }}<span class="sub">at {{ '%.1f' % it.milestone_age_hours }} h{% if it.milestone_late %}, late{% endif %}</span>{% endif %}</td>
+<td class="nowrap">{% if it.milestone_captured_at %}{{ (it.milestone_captured_at | localfull) }}<span class="sub">at {{ '%.1f' % it.milestone_age_hours }} h{% if it.milestone_late %}, late{% endif %}</span>{% endif %}</td>
 <td class="num">{% if it.proposed_value is not none %}<strong>{{ it.proposed_value }}</strong>{% endif %}</td>
 <td class="num">{% if it.existing_value is not none %}{{ it.existing_value }}{% else %}<span class="muted">blank</span>{% endif %}</td>
 <td><span class="pill {{ 'run-success' if it.decision == 'propose' else ('disabled' if it.decision in ('already_filled_same', 'not_a_post_link') else 'run-partial') }}">{{ it.decision.replace('_', ' ') }}</span>

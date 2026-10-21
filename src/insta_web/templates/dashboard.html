@@ -78,7 +78,7 @@ None of your clients has an Instagram account connected. <a href="/connect">Conn
   {% for c in connections %}{% set ex = expiry[c.id] %}<tr>
   <td><strong>{{ c.fb_user_name or c.fb_user_id }}</strong><span class="sub">{{ 'Instagram Login' if c.provider == 'instagram' else 'Facebook Login' }}</span></td>
   <td><span class="pill {{ c.status }}">{{ c.status.replace('_', ' ') }}</span>{% if c.last_error %}<div class="small err" style="margin-top:4px">{{ c.last_error }}</div>{% endif %}</td>
-  <td class="small"><span class="num">{{ c.token_expires_at.strftime('%Y-%m-%d') if c.token_expires_at else "unknown" }}</span>
+  <td class="small"><span class="num">{{ (c.token_expires_at | localdate) if c.token_expires_at else "unknown" }}</span>
   {% if ex.state == 'expired' %}<div class="err">Expired. Reconnect to resume syncing.</div>
   {% elif ex.state == 'expiring' and c.provider == 'instagram' %}<div class="muted">Renewed automatically by the hourly worker before it expires.</div>
   {% elif ex.state == 'expiring' %}<div class="err">Expires in {{ ex.days }} day(s). Reconnect before then; Meta tokens cannot be renewed automatically.</div>{% endif %}</td>
@@ -94,7 +94,7 @@ None of your clients has an Instagram account connected. <a href="/connect">Conn
   <div class="section-head"><h2 class="section-title">Worker</h2><span class="meta">Hourly background sync</span>
   <div class="tools"><a class="small" href="/audit">Cycle history</a></div></div>
   <div class="panel"><div class="panel-body small">
-  Last cycle <span class="num">{{ cycle.started_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+  Last cycle <span class="num">{{ (cycle.started_at | localfull) }}</span>
   <span class="pill run-{{ 'success' if cycle.status == 'completed' else 'partial' }}">{{ cycle.status }}</span>
   <span class="muted">&middot; {{ cycle.accounts_processed }} processed, {{ cycle.accounts_skipped }} skipped, {{ cycle.accounts_failed }} failed.</span>
   <a href="/audit">Details</a>

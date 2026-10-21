@@ -59,7 +59,7 @@ Periods use each post's publish date in its client's timezone.</div></div>
 {% if r.permalink %}<a class="mono" href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.shortcode }}</a>{% else %}<span class="mono">{{ r.shortcode }}</span>{% endif %}</td>
 <td data-label="Type"><span class="tag">{{ r.content_type }}</span></td>
 <td data-label="First 7 days">{% if r.seven_day_status == 'on_time' %}<div class="metrics"><span>views <strong>{{ r.seven_day.views | metric }}</strong></span><span>engagement <strong>{{ r.seven_day.total_interactions | metric }}</strong></span><span>rate <strong>{{ er(r.seven_day) if er(r.seven_day) is not none else 'n/a' }}{% if er(r.seven_day) is not none %}%{% endif %}</strong></span></div>{% else %}<span class="muted">{{ r.seven_day_reason or 'not available' }}</span>{% endif %}</td>
-<td data-label="Total so far">{% if r.lifetime_as_of %}<div class="metrics"><span>views <strong>{{ r.lifetime.views | metric }}</strong></span><span>engagement <strong>{{ r.lifetime.total_interactions | metric }}</strong></span><span>rate <strong>{{ er(r.lifetime) if er(r.lifetime) is not none else 'n/a' }}{% if er(r.lifetime) is not none %}%{% endif %}</strong></span></div><span class="sub">as of {{ r.lifetime_as_of.strftime('%Y-%m-%d %H:%M UTC') }}</span>{% else %}<span class="muted">no capture yet</span>{% endif %}</td>
+<td data-label="Total so far">{% if r.lifetime_as_of %}<div class="metrics"><span>views <strong>{{ r.lifetime.views | metric }}</strong></span><span>engagement <strong>{{ r.lifetime.total_interactions | metric }}</strong></span><span>rate <strong>{{ er(r.lifetime) if er(r.lifetime) is not none else 'n/a' }}{% if er(r.lifetime) is not none %}%{% endif %}</strong></span></div><span class="sub">as of {{ (r.lifetime_as_of | localfull) }}</span>{% else %}<span class="muted">no capture yet</span>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}<div class="empty"><strong>Nothing to rank yet</strong>No post has a value for "{{ rankings[sort][0] }}" with these filters. 7-day values appear once posts are 7 days old.</div>{% endif %}
 </section>
@@ -76,7 +76,7 @@ Periods use each post's publish date in its client's timezone.</div></div>
 <td data-label="7-day values">{% if r.seven_day_status == 'none' %}<span class="muted">none: {{ r.seven_day_reason }}</span>{% else %}
 <span class="pill {{ 'run-success' if r.seven_day_status == 'on_time' else 'run-partial' }}">{{ r.seven_day_status.replace('_', ' ') }}</span> <span class="muted">{{ r.seven_day_reason }}</span>
 <div class="metrics">{% for k in metrics %}<span>{{ labels[k] }}: {% if r.seven_day[k] is not none %}<strong>{{ r.seven_day[k] | metric }}</strong>{% else %}<span class="muted">missing</span>{% endif %}</span>{% endfor %}</div>{% endif %}</td>
-<td data-label="Lifetime (as of)">{% if r.lifetime_as_of %}<span class="muted">as of {{ r.lifetime_as_of.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+<td data-label="Lifetime (as of)">{% if r.lifetime_as_of %}<span class="muted">as of {{ (r.lifetime_as_of | localfull) }}</span>
 <div class="metrics">{% for k in metrics %}{% if r.lifetime[k] is not none %}<span>{{ labels[k] }}: {{ r.lifetime[k] | metric }}</span>{% endif %}{% endfor %}</div>{% else %}<span class="muted">no capture yet</span>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}<div class="empty"><strong>No posts</strong>No posts match these filters.</div>{% endif %}

@@ -6,8 +6,17 @@
 <div class="panel"><div class="panel-body stack">
 {% if settings.google_configured %}
 <a class="btn" href="/auth/google/start">Sign in with Google</a>
+{% endif %}
+<details {% if not settings.google_configured %}open{% endif %}><summary class="small" style="text-align:center">Sign in with email and password</summary>
+<form method="post" action="/login/password" class="stack" style="margin-top:10px">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <div class="field"><label for="li-email">Email</label><input id="li-email" name="email" type="email" autocomplete="username" required></div>
+  <div class="field"><label for="li-pw">Password</label><input id="li-pw" name="password" type="password" autocomplete="current-password" required></div>
+  <button class="btn secondary">Sign in</button>
+  <span class="small muted">First time? Use the temporary password your admin gave you.</span>
+</form></details>
 <p class="small muted" style="margin:0;text-align:center">Only people an admin has added can sign in{% if settings.google_workspace_domain %} (@{{ settings.google_workspace_domain }} accounts){% endif %}.</p>
-{% else %}
+{% if not settings.google_configured %}
 <div class="callout info" style="margin:0">{{ icon('info') }}<div>Google sign-in is not configured on this server.</div></div>
 {% endif %}
 {% if settings.dev_login_enabled %}

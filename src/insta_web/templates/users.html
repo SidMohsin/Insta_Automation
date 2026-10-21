@@ -6,9 +6,9 @@
   <div class="titles">
     <div class="eyebrow">Administration</div>
     <h1 class="page-title">Users</h1>
-    <p class="page-sub">Team members sign in with Google using the exact email listed here. Add someone in advance to set
-    their role; their first verified Google sign-in links to this record. Client access is granted on the
-    <a href="/clients">Clients</a> page.</p>
+    <p class="page-sub">Only people listed here can sign in: with Google (same email), or with email and password.
+    For a password, tick "Create a temporary password": it is shown once, and they choose their own at first sign-in.
+    Client access is granted on the <a href="/clients">Clients</a> page.</p>
   </div>
 </div>
 
@@ -17,16 +17,16 @@
   <div class="field" style="flex:1 1 280px"><label for="u-email">Email</label><input id="u-email" name="email" type="email" required
     placeholder="{{ 'name@' ~ settings.google_workspace_domain if settings.google_workspace_domain else 'name@company.com' }}"></div>
   <div class="field" style="flex:0 1 200px"><label for="u-role">Role</label><select id="u-role" name="role">{% for r in roles %}<option {% if r == 'CREATOR' %}selected{% endif %}>{{ r }}</option>{% endfor %}</select></div>
+  <label class="check" style="align-self:flex-end;margin-bottom:8px"><input type="checkbox" name="with_password" value="1"><span>Create a temporary password</span></label>
   <div class="go"><button class="btn">{{ icon('plus') }}Add user</button></div>
 </form>
 <p class="note" style="margin-top:8px">ADMIN: everything. STUDIO_MANAGER: manages the clients they belong to and assigns creators to them.
-CREATOR: works only on the clients they are assigned to. Anyone in the Workspace domain who signs in without being added
-here becomes a CREATOR with no client access.</p>
+CREATOR: works only on the clients they are assigned to. People who are not listed here cannot sign in at all.</p>
 </section>
 
 <section class="section">
 <div class="table-wrap stack-sm"><table>
-<thead><tr><th>User</th><th>Role</th><th>Client access</th><th>Google sign-in</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
+<thead><tr><th>User</th><th>Role</th><th>Client access</th><th>Sign-in</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
 <tbody>
 {% for u in users %}{% set ident = idents.get(u.id) %}<tr>
 <td><div class="handle"><span class="avatar" aria-hidden="true">{{ u.email[:2] }}</span><div><strong>{{ u.email }}</strong>{% if u.id == user.id %}<span class="sub">you</span>{% endif %}</div></div></td>
@@ -35,7 +35,10 @@ here becomes a CREATOR with no client access.</p>
 <select name="role" aria-label="Role for {{ u.email }}" style="height:30px">{% for r in roles %}<option {% if r == u.role %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
 <button class="btn secondary sm">Save</button></form>{% endif %}</td>
 <td data-label="Client access" class="small">{% if u.role == 'ADMIN' %}<span class="muted">all clients</span>{% elif memberships.get(u.id) %}{{ memberships[u.id] | join(', ') }}{% else %}<span class="muted">none yet</span>{% endif %}</td>
-<td data-label="Google sign-in" class="small">{% if ident %}linked{% if ident.last_login_at %}<span class="sub">last {{ ident.last_login_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>{% endif %}{% else %}<span class="muted">no Google sign-in yet</span>{% endif %}</td>
+<td data-label="Sign-in" class="small">{% if ident %}Google{% if ident.last_login_at %}<span class="sub">last {{ (ident.last_login_at | localfull) }}</span>{% endif %}{% else %}<span class="muted">Google: not yet</span>{% endif %}
+<span class="sub">{% if u.must_change_password %}Password: temporary, until {{ u.password_expires_at | localdate }}{% elif u.password_hash %}Password: set{% else %}Password: none{% endif %}</span>
+{% if u.id != user.id and u.is_active %}<form method="post" action="/users/{{ u.id }}/temp-password" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small">{{ 'New temporary password' if u.password_hash else 'Create temporary password' }}</button></form>
+{% if u.password_hash %}<form method="post" action="/users/{{ u.id }}/remove-password" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="btn link small">Remove password</button></form>{% endif %}{% endif %}</td>
 <td data-label="Status">{% if u.is_active %}<span class="pill active">active</span>{% else %}<span class="pill disabled">deactivated</span>{% endif %}</td>
 <td class="actions">{% if u.id != user.id %}
 <form method="post" action="/users/{{ u.id }}/{{ 'deactivate' if u.is_active else 'activate' }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">

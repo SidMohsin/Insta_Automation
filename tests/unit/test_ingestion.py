@@ -355,8 +355,11 @@ def test_migration_0002_on_existing_database_preserves_rows(tmp_path):
     sf = make_session_factory(make_engine(url))
     cipher = TokenCipher(generate_key())
     with sf() as db:  # raw inserts against the 0001 schema
-        db.execute(m.User.__table__.insert().values(id=1, email="a@x.com", name="a", role="ADMIN",
-                                                    is_active=True, created_at=datetime.now(timezone.utc)))
+        # 0001-era user columns only (0011 adds the password columns)
+        db.execute(sa.table("users", sa.column("id"), sa.column("email"), sa.column("name"), sa.column("role"),
+                            sa.column("is_active"), sa.column("created_at"))
+                   .insert().values(id=1, email="a@x.com", name="a", role="ADMIN", is_active=True,
+                                    created_at=datetime.now(timezone.utc)))
         # 0001-era columns only (later migrations add columns, e.g. clients.timezone in 0008)
         db.execute(sa.table("clients", sa.column("id"), sa.column("name"), sa.column("created_at"))
                    .insert().values(id=1, name="C", created_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")))

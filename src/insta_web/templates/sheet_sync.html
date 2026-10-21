@@ -44,7 +44,7 @@ Found <strong>{{ c.get('link_rows', 0) }}</strong> post link(s) in the sheet; <s
 <td>{% if it.account_id and accounts.get(it.account_id) %}@{{ accounts[it.account_id].ig_username }}{% endif %}<span class="sub mono">{{ it.shortcode or it.link_status.replace('_', ' ') }}</span></td>
 <td class="num">{% if it.value_before is not none %}{{ it.value_before }}{% elif it.cell %}<span class="muted">blank</span>{% endif %}</td>
 <td class="num">{% if it.proposed_value is not none %}<strong>{{ it.proposed_value }}</strong>{% endif %}{% if it.read_back is not none %}<span class="sub">read back {{ it.read_back }}</span>{% endif %}</td>
-<td class="nowrap muted">{{ it.value_captured_at.strftime('%Y-%m-%d %H:%M') if it.value_captured_at else '' }}</td>
+<td class="nowrap muted">{{ (it.value_captured_at | localfull) if it.value_captured_at else '' }}</td>
 <td><span class="pill {{ 'run-success' if it.outcome in ('verified', 'would_write') else ('disabled' if it.outcome in ('unchanged', 'skipped') else ('error' if it.outcome in ('failed', 'verify_failed') else 'run-partial')) }}">{{ it.outcome.replace('_', ' ') }}</span>
 <span class="sub">{{ it.reason }}</span></td>
 </tr>{% else %}<tr><td colspan="7" class="muted">No rows were processed in this run.</td></tr>{% endfor %}

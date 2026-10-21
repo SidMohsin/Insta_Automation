@@ -20,7 +20,8 @@
   <dt>What you can do</dt><dd>{% if is_admin %}Everything: users, every client, sheets, guarded apply, worker health and the full audit log.
   {% elif can_manage %}Manage the clients you belong to (brands, timezone, sheet mappings, previews and guarded apply) and assign creators to them.
   {% else %}Connect, test and ingest Instagram accounts, and view reports and sheet previews, for the clients you are assigned to.{% endif %}</dd>
-  <dt>Sign-in</dt><dd>{% if ident %}Google{% if ident.last_login_at %} <span class="muted">&middot; last {{ ident.last_login_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>{% endif %}{% else %}<span class="muted">No Google identity linked{% if settings.dev_login_enabled %} (development login){% endif %}</span>{% endif %}</dd>
+  <dt>Password</dt><dd>{% if user.password_hash %}set {% if user.password_set_at %}<span class="muted">&middot; {{ user.password_set_at | localdate }}</span>{% endif %} &middot; <a href="/account/password">Change password</a>{% else %}<span class="muted">none (ask an admin for a temporary password if you want to sign in with email)</span>{% endif %}</dd>
+  <dt>Sign-in</dt><dd>{% if ident %}Google{% if ident.last_login_at %} <span class="muted">&middot; last {{ (ident.last_login_at | localfull) }}</span>{% endif %}{% else %}<span class="muted">No Google identity linked{% if settings.dev_login_enabled %} (development login){% endif %}</span>{% endif %}</dd>
   <dt>Client access</dt><dd>{% if is_admin %}All clients{% else %}{% for c in clients %}<span class="tag">{{ c.name }}</span> {% else %}<span class="muted">None yet. Ask an admin or your studio manager to add you to a client.</span>{% endfor %}{% endif %}</dd>
   <dt>Accounts assigned to you</dt><dd>{% for a in assigned %}<a href="/accounts/{{ a.id }}/media">@{{ a.ig_username or a.ig_user_id }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">none</span>{% endfor %}</dd>
 </dl>

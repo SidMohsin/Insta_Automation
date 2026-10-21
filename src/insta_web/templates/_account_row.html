@@ -13,7 +13,7 @@
 </td>
 <td class="small" data-label="Latest test result">
 {% if r and r.ok %}
-<div class="muted">Tested {{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+<div class="muted">Tested {{ (r.fetched_at | localfull) }}</div>
 <div>followers <strong class="num">{{ r.payload.followers_count if r.payload.followers_count is not none else "n/a" }}</strong> &middot; media <strong class="num">{{ r.payload.media_count if r.payload.media_count is not none else "n/a" }}</strong></div>
 {% set lm = r.payload.latest_media %}
 {% if lm %}
@@ -22,7 +22,7 @@
 {% if lm.missing %}<div class="muted">not returned: {{ lm.missing | join(', ') }}</div>{% endif %}
 {% else %}<div class="muted">No media found.</div>{% endif %}
 {% elif r %}
-<div class="err">Failed {{ r.fetched_at.strftime('%Y-%m-%d %H:%M UTC') }} ({{ r.error_kind }})</div>
+<div class="err">Failed {{ (r.fetched_at | localfull) }} ({{ r.error_kind }})</div>
 {% else %}<span class="muted">Not tested yet</span>{% endif %}
 <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)">{% include "_run_summary.html" %}</div>
 </td>

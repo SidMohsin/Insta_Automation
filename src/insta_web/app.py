@@ -29,6 +29,7 @@ from . import reports as rp
 from . import planner as pl
 from . import sheet_sync as ss
 from . import sheet_ux as ux
+from . import passwords as pw
 from . import metric_history as mh
 from . import sheet_inspect as si
 from . import sources as src_svc
@@ -63,6 +64,9 @@ def format_metric(value) -> str:
 
 TEMPLATES.env.filters["metric"] = format_metric
 TEMPLATES.env.filters["local"] = ux.local_time   # "21 Oct, 3:30 PM IST"
+TEMPLATES.env.filters["localfull"] = ux.local_full    # "2026-10-21 15:30 IST"
+TEMPLATES.env.filters["localdate"] = ux.local_date
+TEMPLATES.env.filters["localclock"] = ux.local_clock
 
 EXPIRY_WARN_DAYS = 14
 
@@ -82,6 +86,10 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 class LoginRequired(Exception):
     pass
+
+
+class PasswordChangeRequired(Exception):
+    """Signed in with a temporary password: only the change-password page is open."""
 
 
 def local_host_redirect(host_header: str, path: str, query: str, redirect_uri: str) -> str | None:
@@ -156,6 +164,9 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         user = db.get(m.User, uid) if uid else None
         if user is None or not user.is_active:
             raise LoginRequired()
+        if (user.must_change_password and request.session.get("auth") == "password"
+                and request.url.path not in ("/account/password", "/logout")):
+            raise PasswordChangeRequired()
         return user
 
     def csrf_token(request: Request) -> str:
@@ -188,6 +199,10 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     @app.exception_handler(LoginRequired)
     async def _login_required(request, exc):
         return RedirectResponse("/login", status_code=303)
+
+    @app.exception_handler(PasswordChangeRequired)
+    async def _password_change_required(request, exc):
+        return RedirectResponse("/account/password", status_code=303)
 
     def _session_user(request):
         """Signed-in, active user for page chrome on error pages (None otherwise)."""
@@ -222,6 +237,73 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request):
         return render(request, "login.html")
+
+    @app.post("/login/password", dependencies=[Depends(check_csrf)])
+    def password_login(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
+        """Invite-only email + password sign-in. One generic message for unknown email, wrong
+        password, no password set or deactivated user (no hint which). 5 misses lock 15 minutes."""
+        email, now = email.strip().lower(), utcnow()
+        generic = "Email or password is not correct. If you don't have a password, ask your admin."
+
+        def fail(reason, message=generic, target=None):
+            audit.record(db, "auth.password_login", actor_label="anonymous", outcome="failed",
+                         entity_type="user" if target else None, entity_id=target.id if target else None,
+                         details={"reason": reason})
+            flash(request, "error", message)
+            return RedirectResponse("/login", status_code=303)
+
+        user = db.scalar(select(m.User).where(m.User.email == email))
+        if user is None or not user.password_hash or not user.is_active:
+            pw.burn_time(password)
+            return fail("unknown_or_unavailable")
+        if user.locked_until and as_utc(user.locked_until) > now:
+            pw.burn_time(password)
+            return fail("locked", "Too many wrong attempts. Wait 15 minutes, then try again.", user)
+        if not pw.verify_password(password, user.password_hash):
+            user.failed_logins = (user.failed_logins or 0) + 1
+            locked = user.failed_logins >= pw.LOCK_AFTER
+            if locked:
+                user.locked_until, user.failed_logins = now + pw.LOCK_FOR, 0
+            db.commit()
+            return fail("locked_now" if locked else "wrong_password",
+                        "Too many wrong attempts. Wait 15 minutes, then try again." if locked else generic, user)
+        if user.must_change_password and user.password_expires_at and as_utc(user.password_expires_at) < now:
+            return fail("temporary_expired", "This temporary password has expired. Ask your admin for a new one.", user)
+        user.failed_logins, user.locked_until = 0, None
+        db.commit()
+        request.session.clear()                       # new session on login (no fixation)
+        request.session["user_id"], request.session["auth"] = user.id, "password"
+        audit.record(db, "auth.password_login", actor=user, entity_type="user", entity_id=user.id,
+                     details={"temporary": bool(user.must_change_password)})
+        return RedirectResponse("/account/password" if user.must_change_password else "/", status_code=303)
+
+    @app.get("/account/password", response_class=HTMLResponse)
+    def password_page(request: Request, user=Depends(current_user)):
+        return render(request, "password.html", user=user, forced=user.must_change_password, problems=[])
+
+    @app.post("/account/password", response_class=HTMLResponse, dependencies=[Depends(check_csrf)])
+    def password_change(request: Request, current: str = Form(""), new: str = Form(...), confirm: str = Form(...),
+                        user=Depends(current_user), db=Depends(get_db)):
+        problems = []
+        if user.password_hash and not pw.verify_password(current, user.password_hash):
+            problems.append("Your current password is not correct.")
+        if new != confirm:
+            problems.append("The two new passwords are not the same.")
+        problems += pw.password_problems(new, user.email)
+        if user.password_hash and new == current:
+            problems.append("Choose a password different from the current one.")
+        if problems:
+            return render(request, "password.html", status_code=400, user=user,
+                          forced=user.must_change_password, problems=problems)
+        user.password_hash, user.password_set_at = pw.hash_password(new), utcnow()
+        user.must_change_password, user.password_expires_at = False, None
+        user.failed_logins, user.locked_until = 0, None
+        db.commit()
+        audit.record(db, "user.password_changed", actor=user, entity_type="user", entity_id=user.id)
+        request.session.clear()                       # fresh session after a password change
+        request.session["user_id"], request.session["auth"] = user.id, "password"
+        flash(request, "ok", "Your password is saved. Use it next time you sign in with your email.")
+        return RedirectResponse("/", status_code=303)
 
     if settings.dev_login_enabled:
         def _loopback_only(request: Request):
@@ -457,9 +539,10 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
 
     @app.post("/users", dependencies=[Depends(check_csrf)])
     def create_user(request: Request, email: str = Form(...), role: str = Form("CREATOR"),
-                    user=Depends(current_user), db=Depends(get_db)):
-        """Pre-provision a team member. No password or invite link: the person signs in with
-        Google using this exact email, and the first verified sign-in links the identity."""
+                    with_password: str = Form(""), user=Depends(current_user), db=Depends(get_db)):
+        """Pre-provision a team member. They sign in with Google using this exact email (the first
+        verified sign-in links the identity), or, with `with_password`, with a temporary password
+        shown once now and replaced by the person at first sign-in."""
         _require_admin(user)
         email = email.strip().lower()
         domain = settings.google_workspace_domain
@@ -478,6 +561,8 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
         db.commit()
         audit.record(db, "user.create", actor=user, entity_type="user", entity_id=new.id,
                      details={"role": role})
+        if with_password:
+            return _issue_temporary_password(request, db, user, new)
         flash(request, "ok", f"Added {email} as {role}. Give them client access on the Clients page.")
         return RedirectResponse("/users", status_code=303)
 
@@ -498,6 +583,44 @@ def create_app(settings: Settings | None = None, *, session_factory=None,
             audit.record(db, "user.set_role", actor=user, entity_type="user", entity_id=target.id,
                          details={"from": old, "to": role})
             flash(request, "ok", f"{target.email}: {old} -> {role}.")
+        return RedirectResponse("/users", status_code=303)
+
+    def _issue_temporary_password(request, db, admin, target):
+        """Set a fresh temporary password and show it ONCE (rendered, never stored in the session)."""
+        temp = pw.temporary_password()
+        target.password_hash, target.password_set_at = pw.hash_password(temp), utcnow()
+        target.must_change_password, target.password_expires_at = True, utcnow() + pw.TEMP_VALID_FOR
+        target.failed_logins, target.locked_until = 0, None
+        db.commit()
+        audit.record(db, "user.temporary_password", actor=admin, entity_type="user", entity_id=target.id,
+                     details={"expires": str(target.password_expires_at)})
+        resp = render(request, "temp_password.html", user=admin, target=target, temp=temp,
+                      sign_in_url=str(request.base_url).rstrip("/") + "/login")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/users/{user_id}/temp-password", response_class=HTMLResponse, dependencies=[Depends(check_csrf)])
+    def user_temp_password(request: Request, user_id: int, user=Depends(current_user), db=Depends(get_db)):
+        _require_admin(user)
+        target = db.get(m.User, user_id)
+        if target is None or target.id == user.id:
+            raise svc.AccessDenied("user")
+        if not target.is_active:
+            flash(request, "error", "Reactivate the user first.")
+            return RedirectResponse("/users", status_code=303)
+        return _issue_temporary_password(request, db, user, target)
+
+    @app.post("/users/{user_id}/remove-password", dependencies=[Depends(check_csrf)])
+    def user_remove_password(request: Request, user_id: int, user=Depends(current_user), db=Depends(get_db)):
+        _require_admin(user)
+        target = db.get(m.User, user_id)
+        if target is None or target.id == user.id:
+            raise svc.AccessDenied("user")
+        target.password_hash = target.password_set_at = target.password_expires_at = target.locked_until = None
+        target.must_change_password, target.failed_logins = False, 0
+        db.commit()
+        audit.record(db, "user.password_removed", actor=user, entity_type="user", entity_id=target.id)
+        flash(request, "ok", f"{target.email} can no longer sign in with a password (Google sign-in still works).")
         return RedirectResponse("/users", status_code=303)
 
     @app.post("/users/{user_id}/{action}", dependencies=[Depends(check_csrf)])

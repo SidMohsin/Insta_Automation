@@ -105,3 +105,30 @@ def sheet_state(settings, source: m.SheetSource, now: datetime | None = None) ->
                           "safety switch), so updates are test runs until an admin switches it on.", "steps": steps}
     return {"key": "on", "tone": "ok", "title": "Filling is on",
             "detail": "New post links in the sheet are filled automatically.", "steps": steps}
+
+
+def _zoned(dt, tz: str | None):
+    try:
+        zone = ZoneInfo(tz or m.DEFAULT_CLIENT_TZ)
+    except Exception:  # noqa: BLE001 - unknown name: Indian time, the company default
+        zone = ZoneInfo(m.DEFAULT_CLIENT_TZ)
+    return as_utc(dt).astimezone(zone)
+
+
+def local_full(dt, tz: str | None = None) -> str:
+    """'2026-10-21 15:30 IST' (tables; sorts naturally). Default: the company's timezone."""
+    if dt is None:
+        return ""
+    t = _zoned(dt, tz)
+    return t.strftime("%Y-%m-%d %H:%M ") + (t.tzname() or "")
+
+
+def local_date(dt, tz: str | None = None) -> str:
+    return _zoned(dt, tz).strftime("%Y-%m-%d") if dt is not None else ""
+
+
+def local_clock(dt, tz: str | None = None) -> str:
+    if dt is None:
+        return ""
+    t = _zoned(dt, tz)
+    return t.strftime("%H:%M ") + (t.tzname() or "")

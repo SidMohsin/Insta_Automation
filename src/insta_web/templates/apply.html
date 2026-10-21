@@ -6,7 +6,7 @@
   <div class="titles">
     <div class="eyebrow">{{ source.spreadsheet_title or source.spreadsheet_id }} / {{ source.tab_name }}</div>
     <h1 class="page-title">Apply run #{{ run.id }}: {{ run.status }}</h1>
-    <p class="page-sub">Started {{ run.started_at.strftime('%Y-%m-%d %H:%M UTC') }}{% if run.finished_at %}, finished {{ run.finished_at.strftime('%H:%M:%S') }}{% endif %}
+    <p class="page-sub">Started {{ (run.started_at | localfull) }}{% if run.finished_at %}, finished {{ (run.finished_at | localclock) }}{% endif %}
     &middot; <a href="/plans/{{ run.plan_id }}">preview #{{ run.plan_id }}</a></p>
   </div>
 </div>
