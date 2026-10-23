@@ -123,3 +123,16 @@ def test_google_sign_in_is_never_forced_to_change_password(world):
     c = TestClient(world["app"])
     dev_login(c, f"admin2@{DOMAIN}", "ADMIN")                       # another sign-in method (dev = like Google)
     assert c.get("/", follow_redirects=False).status_code == 200
+
+
+def test_signed_in_user_without_password_can_set_one(world):
+    """A Google-only user (here the dev login) sets a password from the account page; it then
+    works for email sign-in. No current password is asked because there is none."""
+    c = TestClient(world["app"])
+    dev_login(c, "admin@x.com", "ADMIN")
+    page = c.get("/account").text
+    assert "Set a password" in page and "ask an admin" not in page
+    csrf = csrf_of(c.get("/account/password").text)
+    c.post("/account/password", data={"csrf_token": csrf, "new": "reels fill up by friday", "confirm": "reels fill up by friday"})
+    _, r = password_login(world, "admin@x.com", "reels fill up by friday")
+    assert r.headers["location"] == "/"
